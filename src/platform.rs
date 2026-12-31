@@ -1,4 +1,5 @@
 use crate::commands::Editor;
+mod files;
 use crate::{canvas::*, model::*, render::Renderer};
 use std::cell::RefCell;
 use windows::{
@@ -11,6 +12,7 @@ use windows::{
     core::*,
 };
 struct State {
+    doc: files::Document,
     editor: Editor,
     c: Camera,
     size: P,
@@ -43,6 +45,11 @@ fn pointer(l: LPARAM, d: f32) -> P {
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            WM_COMMAND if l.0 == 0 && (files::NEW..=files::CLOSE).contains(&w.0) => {
+                files::command(hwnd, w.0)
+            }
+            WM_CLOSE => files::command(hwnd, files::CLOSE),
+            WM_TIMER if w.0 == 1 => files::tick(hwnd),
             WM_DESTROY => PostQuitMessage(0),
             WM_SIZE | WM_SETTINGCHANGE | WM_DISPLAYCHANGE => {
                 close_field(hwnd, true);
@@ -277,6 +284,7 @@ pub fn run() -> Result<()> {
             class.hInstance,
             None,
         )?;
+        files::menu(hwnd)?;
         let (size, dpi) = metrics(hwnd)?;
         let stress = std::env::args().any(|a| a == "--stress");
         let sample = std::env::args().any(|a| a == "--sample");
@@ -292,6 +300,7 @@ pub fn run() -> Result<()> {
         let mut renderer = Renderer::new(hwnd)?;
         renderer.draw(&editor, &c, size, dpi)?;
         STATE.replace(Some(State {
+            doc: files::Document::new(&editor),
             editor,
             c,
             size,
@@ -299,6 +308,10 @@ pub fn run() -> Result<()> {
             renderer,
             drag: None,
         }));
+        files::title(hwnd);
+        if SetTimer(hwnd, 1, 2000, None) == 0 {
+            return Err(Error::from_win32());
+        }
         let _ = ShowWindow(hwnd, SW_SHOW);
         let mut msg = MSG::default();
         loop {
@@ -306,6 +319,20 @@ pub fn run() -> Result<()> {
                 -1 => return Err(Error::from_win32()),
                 0 => break,
                 _ => {
+                    if msg.message == WM_KEYDOWN && GetKeyState(VK_CONTROL.0 as i32) < 0 {
+                        let op = match VIRTUAL_KEY(msg.wParam.0 as u16) {
+                            VK_N => files::NEW,
+                            VK_O => files::OPEN,
+                            VK_S if GetKeyState(VK_SHIFT.0 as i32) < 0 => files::AS,
+                            VK_S => files::SAVE,
+                            VK_E => files::EXPORT,
+                            _ => 0,
+                        };
+                        if op != 0 {
+                            files::command(hwnd, op);
+                            continue;
+                        }
+                    }
                     if msg.message == WM_KEYDOWN
                         && FIELD.get().is_some_and(|(child, _)| child == msg.hwnd)
                         && [VK_RETURN.0, VK_ESCAPE.0, VK_TAB.0].contains(&(msg.wParam.0 as u16))

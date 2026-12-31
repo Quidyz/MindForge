@@ -2,6 +2,8 @@ use crate::{commands::Editor, model::*};
 
 pub fn calculator(stress: bool) -> Editor {
     let mut e = Editor::new(Map {
+        version: 1,
+        name: "Калькулятор".into(),
         nodes: vec![],
         edges: vec![],
     });

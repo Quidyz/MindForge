@@ -1,10 +1,14 @@
-use serde::Deserialize;
-#[derive(Deserialize, Clone, PartialEq)]
+use serde::{Deserialize, Serialize};
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Map {
+    pub version: u32,
+    pub name: String,
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
 }
-#[derive(Deserialize, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Node {
     pub id: String,
     pub r#type: String,
@@ -15,13 +19,16 @@ pub struct Node {
     pub x: f32,
     pub y: f32,
 }
-#[derive(Deserialize, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Edge {
+    pub id: String,
     pub r#type: String,
     pub from: Endpoint,
     pub to: Endpoint,
 }
-#[derive(Deserialize, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Endpoint {
     pub node: String,
     pub port: String,

@@ -13,6 +13,7 @@ pub struct Editor {
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     serial: usize,
+    pub revision: u64,
 }
 impl Editor {
     pub fn clear_history(&mut self) {
@@ -28,6 +29,7 @@ impl Editor {
             undo: vec![],
             redo: vec![],
             serial: 0,
+            revision: 0,
         }
     }
     fn snapshot(&self) -> Snapshot {
@@ -49,6 +51,7 @@ impl Editor {
             if cancel {
                 self.restore(old)
             } else if old.map != self.map {
+                self.revision += 1;
                 if self.undo.len() == 100 {
                     self.undo.remove(0);
                 }
@@ -64,6 +67,7 @@ impl Editor {
             self.undo.pop()
         };
         if let Some(prev) = prev {
+            self.revision += 1;
             let now = self.snapshot();
             if redo {
                 self.undo.push(now)
@@ -87,6 +91,14 @@ impl Editor {
     pub fn create(&mut self, source: Option<(usize, &str)>, p: P, kind_index: usize) {
         self.begin();
         self.serial += 1;
+        while self
+            .map
+            .nodes
+            .iter()
+            .any(|n| n.id == format!("node-{}", self.serial))
+        {
+            self.serial += 1;
+        }
         let i = self.map.nodes.len();
         let (kind, title) = KINDS[kind_index];
         let mut y = p.1 - H / 2.;
@@ -171,7 +183,12 @@ impl Editor {
                 }
             }
         }
+        let id = (self.map.edges.len() + 1..)
+            .map(|i| format!("edge-{i}"))
+            .find(|id| !self.map.edges.iter().any(|e| e.id == *id))
+            .unwrap();
         self.map.edges.push(Edge {
+            id,
             r#type: relation.into(),
             from: Endpoint {
                 node: from.clone(),
