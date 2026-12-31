@@ -8,7 +8,7 @@ struct Snapshot {
 pub struct Editor {
     pub map: Map,
     pub selected: Option<usize>,
-    pub wire: Option<(usize, P)>,
+    pub wire: Option<(usize, &'static str, P)>,
     before: Option<Snapshot>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
@@ -80,15 +80,11 @@ impl Editor {
             self.finish(false)
         }
     }
-    pub fn create(&mut self, source: Option<usize>, p: P, screen: bool) {
+    pub fn create(&mut self, source: Option<(usize, &str)>, p: P, kind_index: usize) {
         self.begin();
         self.serial += 1;
         let i = self.map.nodes.len();
-        let (kind, title) = if screen {
-            ("screen", "Экран")
-        } else {
-            ("element", "Элемент")
-        };
+        let (kind, title) = KINDS[kind_index];
         let mut y = p.1 - H / 2.;
         let mut rows: Vec<_> = self
             .map
@@ -108,45 +104,74 @@ impl Editor {
             r#type: kind.into(),
             title: format!("{title} {}", self.serial),
             description: String::new(),
+            properties: Default::default(),
             x: p.0,
             y,
         });
-        if let Some(from) = source {
-            self.link(from, i)
+        if let Some((from, key)) = source {
+            self.link(from, key, i)
         }
         self.selected = Some(i);
         self.finish(false)
     }
-    // All stage-one links represent containment. Reject duplicates and cycles.
-    fn link(&mut self, a: usize, b: usize) {
-        let from = &self.map.nodes[a].id;
+    pub fn edit(&mut self, i: usize, value: String) {
+        let Some(index) = self.selected else { return };
+        if i == 0 && value.trim().is_empty() {
+            return;
+        }
+        self.begin();
+        let n = &mut self.map.nodes[index];
+        match i {
+            0 => n.title = value,
+            1 => n.description = value,
+            _ => {
+                let key = FIELDS[i].0;
+                if value.is_empty() {
+                    n.properties.remove(key);
+                } else {
+                    n.properties.insert(key.into(), value.into());
+                }
+            }
+        }
+        self.finish(false)
+    }
+    fn link(&mut self, a: usize, key: &str, b: usize) {
+        let src = &self.map.nodes[a];
+        if a == b || key == "in" || !src.ports().contains(&key) {
+            return;
+        }
+        let relation = src.relation(&self.map.nodes[b]);
+        let from = &src.id;
         let to = &self.map.nodes[b].id;
         if self
             .map
             .edges
             .iter()
-            .any(|e| &e.from.node == from && &e.to.node == to)
+            .any(|e| &e.from.node == from && e.from.port == key && &e.to.node == to)
         {
             return;
         }
         let mut todo = vec![to];
         let mut seen = std::collections::HashSet::new();
-        while let Some(id) = todo.pop() {
+        while relation == "contains"
+            && let Some(id) = todo.pop()
+        {
             if id == from {
                 return;
             }
             if seen.insert(id) {
                 for e in &self.map.edges {
-                    if &e.from.node == id {
+                    if e.r#type == "contains" && &e.from.node == id {
                         todo.push(&e.to.node)
                     }
                 }
             }
         }
         self.map.edges.push(Edge {
+            r#type: relation.into(),
             from: Endpoint {
                 node: from.clone(),
-                port: "out".into(),
+                port: key.into(),
             },
             to: Endpoint {
                 node: to.clone(),
@@ -154,9 +179,9 @@ impl Editor {
             },
         });
     }
-    pub fn connect(&mut self, a: usize, b: usize) {
+    pub fn connect(&mut self, a: usize, key: &str, b: usize) {
         self.begin();
-        self.link(a, b);
+        self.link(a, key, b);
         self.finish(false)
     }
 }
@@ -164,16 +189,58 @@ impl Editor {
 mod tests {
     use super::*;
     #[test]
+    fn calculator_branches_and_return() {
+        let mut e = Editor::new(demo());
+        e.create(Some((1, "out")), (720., 0.), 3);
+        e.edit(0, "Нажатие".into());
+        assert_eq!(e.map.edges[1].r#type, "triggers");
+        e.create(Some((2, "out")), (1050., 0.), 4);
+        e.edit(0, "Цена больше нуля?".into());
+        let camera = Camera {
+            z: 1.,
+            offset: (0., 0.),
+        };
+        for (key, name) in [("yes", "Показать итог"), ("no", "Подсветить поле")]
+        {
+            let p = port(&e.map.nodes[3], key);
+            assert_eq!(hit(&e.map, &camera, (2000., 900.), p), Hit::Port(3, key));
+            assert!(!e.map.missing(&e.map.nodes[3]).is_empty());
+            e.create(Some((3, key)), (1400., 0.), 5);
+            e.edit(0, name.into());
+        }
+        assert_eq!(e.map.missing(&e.map.nodes[3]), "");
+        e.connect(4, "out", 0);
+        assert_eq!(e.map.edges.len(), 6);
+        assert!(e.map.edges[2..].iter().all(|edge| edge.r#type == "flow"));
+        e.delete();
+        assert_eq!(e.map.missing(&e.map.nodes[3]), "Нет связи: Нет");
+        e.history(false);
+        assert_eq!(e.map.missing(&e.map.nodes[3]), "");
+    }
+    #[test]
+    fn properties_are_undoable() {
+        let mut e = Editor::new(demo());
+        e.selected = Some(1);
+        assert_eq!(e.map.nodes[1].field(2), "button");
+        for (i, v) in [(3, "price * 2"), (4, "₽"), (5, "42"), (6, "Как округлять?")] {
+            e.edit(i, v.into());
+            assert_eq!(e.map.nodes[1].field(i), v);
+        }
+        e.history(false);
+        assert_eq!(e.map.nodes[1].field(6), "");
+        assert_eq!(e.map.nodes[1].field(5), "42");
+    }
+    #[test]
     fn new_card_clears_neighbours() {
         let mut e = Editor::new(demo());
-        e.create(Some(0), (300., 180.), false);
+        e.create(Some((0, "out")), (300., 180.), 0);
         assert!(e.map.nodes[2].y >= e.map.nodes[1].y + H + 24.);
         assert_eq!(e.map.edges[1].from.node, "main");
     }
     #[test]
     fn delete_restores_both_directions() {
         let mut e = Editor::new(demo());
-        e.create(Some(1), (800., 75.), false);
+        e.create(Some((1, "out")), (800., 75.), 0);
         e.selected = Some(1);
         let before = e.snapshot();
         e.delete();
@@ -187,11 +254,11 @@ mod tests {
     #[test]
     fn atomic_add_and_branch() {
         let mut e = Editor::new(demo());
-        e.create(Some(0), (400., 400.), false);
+        e.create(Some((0, "out")), (400., 400.), 0);
         assert_eq!(e.map.edges.len(), 2);
         e.history(false);
         assert!(e.map == demo());
-        e.create(None, (0., 0.), true);
+        e.create(None, (0., 0.), 1);
         e.history(true);
         assert_eq!(e.map.edges.len(), 1)
     }
@@ -215,13 +282,13 @@ mod tests {
     #[test]
     fn reject_invalid_links() {
         let mut e = Editor::new(demo());
-        e.connect(0, 1);
-        e.connect(1, 0);
-        e.connect(0, 0);
+        e.connect(0, "out", 1);
+        e.connect(1, "out", 0);
+        e.connect(0, "out", 0);
         assert!(e.undo.is_empty());
-        e.create(None, (600., 0.), false);
-        e.connect(1, 2);
-        e.connect(2, 0);
+        e.create(None, (600., 0.), 0);
+        e.connect(1, "out", 2);
+        e.connect(2, "out", 0);
         assert_eq!(e.map.edges.len(), 2)
     }
 }

@@ -6,8 +6,30 @@ pub const PANEL: P = (152., 48.);
 pub fn panel((w, h): P) -> P {
     ((w - PANEL.0) / 2., h - 72.)
 }
-pub fn port(n: &Node, out: bool) -> P {
-    (n.x + if out { W } else { 0. }, n.y + H / 2.)
+pub fn port(n: &Node, key: &str) -> P {
+    (
+        n.x + if key == "in" { 0. } else { W },
+        n.y + match key {
+            "yes" => 44.,
+            "no" => 105.,
+            _ => H / 2.,
+        },
+    )
+}
+pub const SIDE: f32 = 288.;
+pub fn workspace(size: P, selected: Option<usize>) -> P {
+    if selected.is_some() {
+        ((size.0 - SIDE).max(1.), size.1)
+    } else {
+        size
+    }
+}
+pub fn field_rect(size: P, i: usize) -> (P, P) {
+    let h = ((size.1 - 88.) / 7.).clamp(38., 72.);
+    (
+        (size.0 - SIDE + 18., 70. + i as f32 * h),
+        (SIDE - 36., h - 22.),
+    )
 }
 fn rounded(p: P, o: P, s: P, r: f32) -> bool {
     let x = (p.0 - o.0).clamp(r, s.0 - r);
@@ -64,7 +86,7 @@ impl Camera {
 #[derive(Debug, PartialEq)]
 pub enum Hit {
     Panel,
-    Port(usize, bool),
+    Port(usize, &'static str),
     Card(usize),
     Background,
 }
@@ -74,7 +96,7 @@ pub fn hit(m: &Map, c: &Camera, size: P, p: P) -> Hit {
     }
     let p = c.world(p);
     for (i, n) in m.nodes.iter().enumerate().rev() {
-        for out in [false, true] {
+        for &out in n.ports() {
             let a = port(n, out);
             if (a.0 - p.0).hypot(a.1 - p.1) <= 8. {
                 return Hit::Port(i, out);
@@ -111,6 +133,6 @@ fn priority() {
     };
     let h = |p| hit(&m, &c, (300., 200.), p);
     assert_eq!(h((120., 140.)), Hit::Panel);
-    assert_eq!(h((0., 75.)), Hit::Port(1, false));
+    assert_eq!(h((0., 75.)), Hit::Port(1, "in"));
     assert_eq!(h((30., 50.)), Hit::Card(1));
 }

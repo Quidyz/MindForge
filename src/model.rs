@@ -10,11 +10,14 @@ pub struct Node {
     pub r#type: String,
     pub title: String,
     pub description: String,
+    #[serde(default)]
+    pub properties: serde_json::Map<String, serde_json::Value>,
     pub x: f32,
     pub y: f32,
 }
 #[derive(Deserialize, Clone, PartialEq)]
 pub struct Edge {
+    pub r#type: String,
     pub from: Endpoint,
     pub to: Endpoint,
 }
@@ -32,4 +35,73 @@ fn scene() {
     assert_eq!(m.nodes.len(), 2);
     assert_eq!(m.nodes[0].title, "Главная");
     assert_eq!(m.edges[0].to.node, m.nodes[1].id);
+}
+
+pub const KINDS: [(&str, &str); 9] = [
+    ("element", "Элемент"),
+    ("screen", "Экран"),
+    ("project", "Проект"),
+    ("event", "Событие"),
+    ("condition", "Условие"),
+    ("action", "Действие"),
+    ("data", "Данные"),
+    ("note", "Заметка"),
+    ("question", "Вопрос"),
+];
+pub const FIELDS: [(&str, &str); 7] = [
+    ("title", "Название"),
+    ("description", "Описание"),
+    ("control", "Тип элемента"),
+    ("formula", "Формула"),
+    ("currency", "Валюта"),
+    ("example", "Пример результата"),
+    ("question", "Открытый вопрос"),
+];
+impl Node {
+    pub fn field(&self, i: usize) -> &str {
+        match i {
+            0 => &self.title,
+            1 => &self.description,
+            _ => self
+                .properties
+                .get(FIELDS[i].0)
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+        }
+    }
+    pub fn ports(&self) -> &'static [&'static str] {
+        if self.r#type == "condition" {
+            &["in", "yes", "no"]
+        } else {
+            &["in", "out"]
+        }
+    }
+    pub fn relation(&self, target: &Node) -> &'static str {
+        match (self.r#type.as_str(), target.r#type.as_str()) {
+            ("note" | "question", _) | (_, "note" | "question") => "comment",
+            ("data", _) | (_, "data") => "data",
+            ("event" | "condition" | "action", _) => "flow",
+            (_, "event") => "triggers",
+            (_, "action" | "condition") => "flow",
+            _ => "contains",
+        }
+    }
+}
+impl Map {
+    pub fn missing(&self, n: &Node) -> &'static str {
+        if n.r#type != "condition" {
+            return "";
+        }
+        let has = |p: &str| {
+            self.edges
+                .iter()
+                .any(|e| e.from.node == n.id && e.from.port == p)
+        };
+        match (has("yes"), has("no")) {
+            (true, true) => "",
+            (true, false) => "Нет связи: Нет",
+            (false, true) => "Нет связи: Да",
+            _ => "Нет связей: Да и Нет",
+        }
+    }
 }

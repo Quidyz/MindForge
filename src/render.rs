@@ -144,7 +144,7 @@ impl Renderer {
             let c = Compositor::new()?;
             let target = c
                 .cast::<ICompositorDesktopInterop>()?
-                .CreateDesktopWindowTarget(hwnd, true)
+                .CreateDesktopWindowTarget(hwnd, false)
                 .inspect_err(|e| eprintln!("CreateDesktopWindowTarget: {e:?}"))?;
             let root = c.CreateContainerVisual()?;
             target.SetRoot(&root)?;
@@ -190,7 +190,7 @@ impl Renderer {
     }
     pub fn draw(&mut self, editor: &Editor, c: &Camera, size: P, d: f32) -> Result<()> {
         unsafe {
-            let (x, y) = panel(size);
+            let (x, y) = panel(workspace(size, editor.selected));
             if self.last != Some((size, d)) {
                 self.bg.paint(size, d, |dc| {
                     let rt: &ID2D1RenderTarget = dc;
@@ -230,6 +230,11 @@ impl Renderer {
                 })?;
                 self.last = Some((size, d))
             }
+            self.bar.visual.SetOffset(Vector3 {
+                X: x * d,
+                Y: y * d,
+                Z: 0.,
+            })?;
             let mut bitmap = None;
             let glass = !std::env::args().any(|a| a == "--solid")
                 && UISettings::new()
@@ -391,15 +396,15 @@ fn scene(
                 m.nodes
                     .iter()
                     .find(|n| n.id == a.node)
-                    .map(|n| port(n, a.port == "out"))
+                    .map(|n| port(n, &a.port))
             };
             let (Some(a), Some(z)) = (endpoint(&e.from), endpoint(&e.to)) else {
                 continue;
             };
             curve(a, z, false)?;
         }
-        if let Some((i, p)) = editor.wire {
-            curve(port(&m.nodes[i], true), p, true)?;
+        if let Some((i, key, p)) = editor.wire {
+            curve(port(&m.nodes[i], key), p, true)?;
         }
         for (i, n) in m.nodes.iter().enumerate() {
             let selected = editor.selected == Some(i);
@@ -421,33 +426,51 @@ fn scene(
                 b.SetColor(&color(v, 1.));
                 label(rt, &b, &fonts[i], s, (x + 16., y + dy), (232., h))
             };
-            text(
-                0,
-                if screen {
-                    "ЭКРАН"
-                } else {
-                    "ЭЛЕМЕНТ"
-                },
-                14.,
-                18.,
-                accent,
+            let kind = KINDS
+                .iter()
+                .find(|k| k.0 == n.r#type)
+                .map_or("Узел", |k| k.1);
+            text(0, &kind.to_uppercase(), 14., 18., accent);
+            let branch = n.r#type == "condition";
+            let width = if branch { 188. } else { 232. };
+            b.SetColor(&color(0xf7f7ff, 1.));
+            label(
+                rt,
+                &b,
+                &fonts[1],
+                &n.title,
+                (x + 16., y + 36.),
+                (width, 26.),
             );
-            text(1, &n.title, 36., 26., 0xf7f7ff);
-            text(2, &n.description, 66., 40., 0xc3cae0);
-            text(
-                0,
-                if selected {
-                    "Выбрано  ·  Del — удалить"
-                } else {
-                    "Демо"
-                },
-                117.,
-                20.,
-                accent,
-            )
+            b.SetColor(&color(0xc3cae0, 1.));
+            label(
+                rt,
+                &b,
+                &fonts[2],
+                &n.description,
+                (x + 16., y + 66.),
+                (width, 40.),
+            );
+            if branch {
+                for (key, name) in [("yes", "Да"), ("no", "Нет")] {
+                    let (_, py) = port(n, key);
+                    b.SetColor(&color(accent, 1.));
+                    label(rt, &b, &fonts[0], name, (x + 220., py - 9.), (36., 19.))
+                }
+            }
+            let warning = m.missing(n);
+            if !warning.is_empty() {
+                text(0, warning, 117., 20., 0xffc17b)
+            } else if selected {
+                text(0, "Выбрано  ·  F2 — название", 117., 20., accent)
+            } else if n.r#type == "question" || !n.field(6).is_empty() {
+                text(0, "Требует уточнения", 117., 20., 0xffc17b)
+            } else {
+                text(0, "Готово", 117., 20., accent)
+            }
         }
         for n in &m.nodes {
-            for out in [false, true] {
+            for &out in n.ports() {
                 let p = pt(port(n, out));
                 for (r, v) in [(8., 0x15162b), (5., 0xa698ff)] {
                     b.SetColor(&color(v, 1.));
@@ -463,6 +486,38 @@ fn scene(
             }
         }
         rt.SetTransform(&transform);
+        if let Some(index) = editor.selected {
+            let n = &m.nodes[index];
+            let left = size.0 - SIDE;
+            b.SetColor(&color(0x191b30, 1.));
+            rt.FillRectangle(&rect((left, 0.), (SIDE, size.1)), &b);
+            b.SetColor(&color(0xf5f3ff, 1.));
+            label(
+                rt,
+                &b,
+                &fonts[1],
+                "Свойства",
+                (left + 18., 12.),
+                (240., 26.),
+            );
+            for (i, (_, name)) in FIELDS.iter().enumerate() {
+                let ((x, y), sz) = field_rect(size, i);
+                b.SetColor(&color(0xb9b5db, 1.));
+                label(rt, &b, &fonts[0], name, (x, y - 19.), (sz.0, 18.));
+                b.SetColor(&color(0x292d48, 1.));
+                rt.FillRoundedRectangle(&rounded_rect((x, y), sz, 7.), &b);
+                let v = n.field(i);
+                b.SetColor(&color(if v.is_empty() { 0x9b9ebf } else { 0xffffff }, 1.));
+                label(
+                    rt,
+                    &b,
+                    &fonts[2],
+                    if v.is_empty() { "—" } else { v },
+                    (x + 7., y + 2.),
+                    (sz.0 - 14., sz.1 - 2.),
+                )
+            }
+        }
         Ok(())
     }
 }

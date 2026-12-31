@@ -45,6 +45,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         match msg {
             WM_DESTROY => PostQuitMessage(0),
             WM_SIZE | WM_SETTINGCHANGE | WM_DISPLAYCHANGE => {
+                close_field(hwnd, true);
                 if let Ok((size, d)) = metrics(hwnd)
                     && size.0 > 0.
                     && size.1 > 0.
@@ -71,7 +72,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 }
             }
             WM_KEYDOWN if w.0 == VK_HOME.0 as usize => update(|s| {
-                s.c = Camera::fit(&s.editor.map, s.size);
+                s.c = Camera::fit(&s.editor.map, workspace(s.size, s.editor.selected));
                 true
             }),
             WM_MOUSEWHEEL => {
@@ -87,6 +88,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     })
                 }
             }
+            WM_KEYDOWN if w.0 == VK_F2.0 as usize => open_field(hwnd, 0),
             WM_KEYDOWN => {
                 let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
                 let key = w.0 as u16;
@@ -114,10 +116,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 }
             }
             WM_RBUTTONUP => {
+                close_field(hwnd, true);
                 let mut at = None;
                 update(|s| {
                     let p = pointer(l, s.dpi);
-                    if s.drag.is_none() && hit(&s.editor.map, &s.c, s.size, p) == Hit::Background {
+                    if s.drag.is_none() && s.hit(p) == Hit::Background {
                         at = Some(s.c.world(p))
                     }
                     false
@@ -127,20 +130,41 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 }
             }
             WM_LBUTTONDOWN => {
+                close_field(hwnd, true);
+                let field = STATE.with_borrow(|s| {
+                    s.as_ref().and_then(|s| {
+                        let p = pointer(l, s.dpi);
+                        if s.editor.selected.is_none() || s.drag.is_some() || p.0 < s.size.0 - SIDE
+                        {
+                            return None;
+                        }
+                        Some((0..FIELDS.len()).find(|&i| {
+                            let ((x, y), (w, h)) = field_rect(s.size, i);
+                            p.0 >= x && p.0 <= x + w && p.1 >= y && p.1 <= y + h
+                        }))
+                    })
+                });
+                if let Some(field) = field {
+                    if let Some(i) = field {
+                        open_field(hwnd, i)
+                    }
+                    return LRESULT(0);
+                }
+
                 let mut capture = false;
                 update(|s| {
                     if s.drag.is_some() {
                         return false;
                     }
                     let p = pointer(l, s.dpi);
-                    let a = hit(&s.editor.map, &s.c, s.size, p);
+                    let a = s.hit(p);
                     match a {
                         Hit::Panel => {
-                            s.c = Camera::fit(&s.editor.map, s.size);
+                            s.c = Camera::fit(&s.editor.map, workspace(s.size, s.editor.selected));
                             return true;
                         }
-                        Hit::Port(_, false) => return false,
-                        Hit::Port(i, true) => s.editor.wire = Some((i, s.c.world(p))),
+                        Hit::Port(_, "in") => return false,
+                        Hit::Port(i, key) => s.editor.wire = Some((i, key, s.c.world(p))),
                         Hit::Card(i) => {
                             s.editor.selected = Some(i);
                             s.editor.begin()
@@ -168,7 +192,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                         n.x += x / s.c.z;
                         n.y += y / s.c.z
                     }
-                    Hit::Port(i, _) => s.editor.wire = Some((*i, s.c.world(p))),
+                    Hit::Port(i, key) => s.editor.wire = Some((*i, key, s.c.world(p))),
                     _ => {
                         s.c.offset.0 += x;
                         s.c.offset.1 += y
@@ -183,16 +207,24 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                         return false;
                     };
                     s.editor.finish(msg != WM_LBUTTONUP);
+                    if let Hit::Card(i) = a {
+                        let node = &s.editor.map.nodes[i];
+                        let right = s.c.screen((node.x + W, node.y)).0;
+                        let limit = s.size.0 - SIDE - 20.;
+                        if right > limit && right - W * s.c.z < s.size.0 {
+                            s.c.offset.0 -= right - limit;
+                        }
+                    }
                     if msg == WM_LBUTTONUP
-                        && let Hit::Port(i, true) = a
+                        && let Hit::Port(i, key) = a
                     {
                         let p = pointer(l, s.dpi);
-                        match hit(&s.editor.map, &s.c, s.size, p) {
-                            Hit::Port(j, false) => s.editor.connect(i, j),
+                        match s.hit(p) {
+                            Hit::Port(j, "in") => s.editor.connect(i, key, j),
                             Hit::Background
                                 if p.0 >= 0. && p.1 >= 0. && p.0 < s.size.0 && p.1 < s.size.1 =>
                             {
-                                pending = Some((i, s.c.world(p)))
+                                pending = Some((i, key, s.c.world(p)))
                             }
                             _ => {}
                         }
@@ -202,8 +234,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 if msg != WM_CAPTURECHANGED && GetCapture() == hwnd {
                     let _ = ReleaseCapture();
                 }
-                if let Some((i, p)) = pending {
-                    choose(hwnd, l, Some(i), p)
+                if let Some((i, key, p)) = pending {
+                    choose(hwnd, l, Some((i, key)), p)
                 }
             }
             _ => return DefWindowProcW(hwnd, msg, w, l),
@@ -235,7 +267,7 @@ pub fn run() -> Result<()> {
             WS_EX_NOREDIRECTIONBITMAP,
             class.lpszClassName,
             w!("MindForge"),
-            WS_OVERLAPPEDWINDOW,
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             1120,
@@ -266,6 +298,17 @@ pub fn run() -> Result<()> {
                 -1 => return Err(Error::from_win32()),
                 0 => break,
                 _ => {
+                    if msg.message == WM_KEYDOWN
+                        && FIELD.get().is_some_and(|(child, _)| child == msg.hwnd)
+                        && [VK_RETURN.0, VK_ESCAPE.0, VK_TAB.0].contains(&(msg.wParam.0 as u16))
+                    {
+                        let (_, i) = FIELD.get().unwrap();
+                        close_field(hwnd, msg.wParam.0 != VK_ESCAPE.0 as usize);
+                        if msg.wParam.0 == VK_TAB.0 as usize {
+                            open_field(hwnd, (i + 1) % FIELDS.len())
+                        }
+                        continue;
+                    }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
@@ -279,7 +322,7 @@ pub fn run() -> Result<()> {
 }
 
 // TrackPopupMenu pumps messages: do not hold a STATE borrow while the menu is open.
-fn choose(hwnd: HWND, l: LPARAM, source: Option<usize>, p: P) {
+fn choose(hwnd: HWND, l: LPARAM, source: Option<(usize, &str)>, p: P) {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let mut at = POINT {
@@ -287,8 +330,10 @@ fn choose(hwnd: HWND, l: LPARAM, source: Option<usize>, p: P) {
             y: (l.0 >> 16) as i16 as i32,
         };
         if ClientToScreen(hwnd, &mut at).as_bool()
-            && AppendMenuW(menu, MF_STRING, 1, w!("Элемент")).is_ok()
-            && AppendMenuW(menu, MF_STRING, 2, w!("Экран")).is_ok()
+            && KINDS
+                .iter()
+                .enumerate()
+                .all(|(i, k)| AppendMenuW(menu, MF_STRING, i + 1, &HSTRING::from(k.1)).is_ok())
         {
             let choice = TrackPopupMenu(
                 menu,
@@ -300,14 +345,16 @@ fn choose(hwnd: HWND, l: LPARAM, source: Option<usize>, p: P) {
                 None,
             )
             .0;
-            if matches!(choice, 1 | 2) {
+            if (1..=KINDS.len()).contains(&(choice as usize)) {
                 update(|s| {
-                    s.editor.create(source, p, choice == 2);
+                    s.editor.create(source, p, choice as usize - 1);
                     if let Some(n) = s.editor.map.nodes.last() {
                         let (x, y) = s.c.screen((n.x + W, n.y + H));
-                        if x > s.size.0 - 12. || y > s.size.1 - 80. || s.c.screen((n.x, n.y)).1 < 0.
+                        if x > s.size.0 - SIDE - 12.
+                            || y > s.size.1 - 80.
+                            || s.c.screen((n.x, n.y)).1 < 0.
                         {
-                            s.c = Camera::fit(&s.editor.map, s.size);
+                            s.c = Camera::fit(&s.editor.map, workspace(s.size, s.editor.selected));
                         }
                     }
                     true
@@ -315,5 +362,71 @@ fn choose(hwnd: HWND, l: LPARAM, source: Option<usize>, p: P) {
             }
         }
         let _ = DestroyMenu(menu);
+    }
+}
+
+impl State {
+    fn hit(&self, p: P) -> Hit {
+        let size = workspace(self.size, self.editor.selected);
+        if p.0 >= size.0 && self.editor.selected.is_some() {
+            return Hit::Panel;
+        }
+        hit(&self.editor.map, &self.c, size, p)
+    }
+}
+thread_local! {static FIELD:std::cell::Cell<Option<(HWND,usize)>>=const{std::cell::Cell::new(None)};}
+fn close_field(hwnd: HWND, apply: bool) {
+    unsafe {
+        if let Some((child, i)) = FIELD.take() {
+            let mut buf = vec![0; GetWindowTextLengthW(child) as usize + 1];
+            let len = GetWindowTextW(child, &mut buf);
+            let _ = DestroyWindow(child);
+            let _ = SetFocus(hwnd);
+            if apply {
+                update(|s| {
+                    s.editor
+                        .edit(i, String::from_utf16_lossy(&buf[..len as usize]));
+                    true
+                })
+            }
+        }
+    }
+}
+fn open_field(hwnd: HWND, i: usize) {
+    unsafe {
+        let Some((value, ((x, y), (w, h)), d)) = STATE.with_borrow(|s| {
+            let s = s.as_ref()?;
+            if s.drag.is_some() {
+                return None;
+            }
+            Some((
+                HSTRING::from(s.editor.map.nodes[s.editor.selected?].field(i)),
+                field_rect(s.size, i),
+                s.dpi,
+            ))
+        }) else {
+            return;
+        };
+        match CreateWindowExW(
+            WS_EX_CLIENTEDGE,
+            w!("EDIT"),
+            &value,
+            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+            (x * d) as i32,
+            (y * d) as i32,
+            (w * d) as i32,
+            (h * d) as i32,
+            hwnd,
+            None,
+            GetModuleHandleW(None).unwrap_or_default(),
+            None,
+        ) {
+            Ok(child) => {
+                FIELD.set(Some((child, i)));
+                let _ = SetFocus(child);
+                SendMessageW(child, 0x00B1, WPARAM(0), LPARAM(-1));
+            }
+            Err(e) => eprintln!("CreateWindowExW EDIT: {e:?}"),
+        }
     }
 }
