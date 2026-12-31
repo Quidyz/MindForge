@@ -1,10 +1,10 @@
 use serde::Deserialize;
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone, PartialEq)]
 pub struct Map {
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone, PartialEq)]
 pub struct Node {
     pub id: String,
     pub r#type: String,
@@ -13,12 +13,12 @@ pub struct Node {
     pub x: f32,
     pub y: f32,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone, PartialEq)]
 pub struct Edge {
     pub from: Endpoint,
     pub to: Endpoint,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone, PartialEq)]
 pub struct Endpoint {
     pub node: String,
     pub port: String,

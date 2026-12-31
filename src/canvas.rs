@@ -34,6 +34,12 @@ impl Camera {
         self.offset = (p.0 - q.0 * self.z, p.1 - q.1 * self.z)
     }
     pub fn fit(m: &Map, (w, h): P) -> Self {
+        if m.nodes.is_empty() {
+            return Self {
+                z: 1.,
+                offset: (w / 2., h / 2.),
+            };
+        }
         let (mut l, mut t, mut r, mut b) = (
             f32::INFINITY,
             f32::INFINITY,
@@ -58,7 +64,7 @@ impl Camera {
 #[derive(Debug, PartialEq)]
 pub enum Hit {
     Panel,
-    Port,
+    Port(usize, bool),
     Card(usize),
     Background,
 }
@@ -67,11 +73,11 @@ pub fn hit(m: &Map, c: &Camera, size: P, p: P) -> Hit {
         return Hit::Panel;
     }
     let p = c.world(p);
-    for n in m.nodes.iter().rev() {
+    for (i, n) in m.nodes.iter().enumerate().rev() {
         for out in [false, true] {
             let a = port(n, out);
             if (a.0 - p.0).hypot(a.1 - p.1) <= 8. {
-                return Hit::Port;
+                return Hit::Port(i, out);
             }
         }
     }
@@ -105,6 +111,6 @@ fn priority() {
     };
     let h = |p| hit(&m, &c, (300., 200.), p);
     assert_eq!(h((120., 140.)), Hit::Panel);
-    assert_eq!(h((0., 75.)), Hit::Port);
+    assert_eq!(h((0., 75.)), Hit::Port(1, false));
     assert_eq!(h((30., 50.)), Hit::Card(1));
 }

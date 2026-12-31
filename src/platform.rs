@@ -1,3 +1,4 @@
+use crate::commands::Editor;
 use crate::{canvas::*, model::*, render::Renderer};
 use std::cell::RefCell;
 use windows::{
@@ -10,7 +11,7 @@ use windows::{
     core::*,
 };
 struct State {
-    map: Map,
+    editor: Editor,
     c: Camera,
     size: P,
     dpi: f32,
@@ -22,7 +23,7 @@ fn update(f: impl FnOnce(&mut State) -> bool) {
     STATE.with_borrow_mut(|s| {
         if let Some(s) = s
             && f(s)
-            && let Err(e) = s.renderer.draw(&s.map, &s.c, s.size, s.dpi)
+            && let Err(e) = s.renderer.draw(&s.editor, &s.c, s.size, s.dpi)
         {
             eprintln!("Renderer::draw: {:?} {}", e.code(), e.message())
         }
@@ -70,7 +71,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 }
             }
             WM_KEYDOWN if w.0 == VK_HOME.0 as usize => update(|s| {
-                s.c = Camera::fit(&s.map, s.size);
+                s.c = Camera::fit(&s.editor.map, s.size);
                 true
             }),
             WM_MOUSEWHEEL => {
@@ -86,22 +87,69 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     })
                 }
             }
+            WM_KEYDOWN => {
+                let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                let key = w.0 as u16;
+                update(|s| {
+                    if key == VK_ESCAPE.0 {
+                        if s.drag.take().is_some() {
+                            s.editor.finish(true)
+                        } else {
+                            s.editor.selected = None
+                        }
+                    } else if s.drag.is_some() {
+                        return false;
+                    } else if key == VK_DELETE.0 {
+                        s.editor.delete()
+                    } else if ctrl && (key == VK_Z.0 || key == VK_Y.0) {
+                        s.editor
+                            .history(key == VK_Y.0 || GetKeyState(VK_SHIFT.0 as i32) < 0)
+                    } else {
+                        return false;
+                    }
+                    true
+                });
+                if key == VK_ESCAPE.0 && GetCapture() == hwnd {
+                    let _ = ReleaseCapture();
+                }
+            }
+            WM_RBUTTONUP => {
+                let mut at = None;
+                update(|s| {
+                    let p = pointer(l, s.dpi);
+                    if s.drag.is_none() && hit(&s.editor.map, &s.c, s.size, p) == Hit::Background {
+                        at = Some(s.c.world(p))
+                    }
+                    false
+                });
+                if let Some(p) = at {
+                    choose(hwnd, l, None, p)
+                }
+            }
             WM_LBUTTONDOWN => {
                 let mut capture = false;
                 update(|s| {
+                    if s.drag.is_some() {
+                        return false;
+                    }
                     let p = pointer(l, s.dpi);
-                    match hit(&s.map, &s.c, s.size, p) {
+                    let a = hit(&s.editor.map, &s.c, s.size, p);
+                    match a {
                         Hit::Panel => {
-                            s.c = Camera::fit(&s.map, s.size);
+                            s.c = Camera::fit(&s.editor.map, s.size);
                             return true;
                         }
-                        Hit::Port => {}
-                        a => {
-                            s.drag = Some((a, p));
-                            capture = true
+                        Hit::Port(_, false) => return false,
+                        Hit::Port(i, true) => s.editor.wire = Some((i, s.c.world(p))),
+                        Hit::Card(i) => {
+                            s.editor.selected = Some(i);
+                            s.editor.begin()
                         }
+                        Hit::Background => s.editor.selected = None,
                     }
-                    false
+                    s.drag = Some((a, p));
+                    capture = true;
+                    true
                 });
                 if capture {
                     SetCapture(hwnd);
@@ -114,23 +162,48 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 let p = pointer(l, s.dpi);
                 let (x, y) = (p.0 - last.0, p.1 - last.1);
                 *last = p;
-                if let Hit::Card(i) = a {
-                    let n = &mut s.map.nodes[*i];
-                    n.x += x / s.c.z;
-                    n.y += y / s.c.z
-                } else {
-                    s.c.offset.0 += x;
-                    s.c.offset.1 += y
+                match a {
+                    Hit::Card(i) => {
+                        let n = &mut s.editor.map.nodes[*i];
+                        n.x += x / s.c.z;
+                        n.y += y / s.c.z
+                    }
+                    Hit::Port(i, _) => s.editor.wire = Some((*i, s.c.world(p))),
+                    _ => {
+                        s.c.offset.0 += x;
+                        s.c.offset.1 += y
+                    }
                 }
                 true
             }),
             WM_LBUTTONUP | WM_CANCELMODE | WM_CAPTURECHANGED => {
+                let mut pending = None;
                 update(|s| {
-                    s.drag = None;
-                    false
+                    let Some((a, _)) = s.drag.take() else {
+                        return false;
+                    };
+                    s.editor.finish(msg != WM_LBUTTONUP);
+                    if msg == WM_LBUTTONUP
+                        && let Hit::Port(i, true) = a
+                    {
+                        let p = pointer(l, s.dpi);
+                        match hit(&s.editor.map, &s.c, s.size, p) {
+                            Hit::Port(j, false) => s.editor.connect(i, j),
+                            Hit::Background
+                                if p.0 >= 0. && p.1 >= 0. && p.0 < s.size.0 && p.1 < s.size.1 =>
+                            {
+                                pending = Some((i, s.c.world(p)))
+                            }
+                            _ => {}
+                        }
+                    }
+                    true
                 });
                 if msg != WM_CAPTURECHANGED && GetCapture() == hwnd {
                     let _ = ReleaseCapture();
+                }
+                if let Some((i, p)) = pending {
+                    choose(hwnd, l, Some(i), p)
                 }
             }
             _ => return DefWindowProcW(hwnd, msg, w, l),
@@ -176,9 +249,10 @@ pub fn run() -> Result<()> {
         let map = demo();
         let c = Camera::fit(&map, size);
         let mut renderer = Renderer::new(hwnd)?;
-        renderer.draw(&map, &c, size, dpi)?;
+        let editor = Editor::new(map);
+        renderer.draw(&editor, &c, size, dpi)?;
         STATE.replace(Some(State {
-            map,
+            editor,
             c,
             size,
             dpi,
@@ -201,5 +275,45 @@ pub fn run() -> Result<()> {
         drop(_queue);
         RoUninitialize();
         Ok(())
+    }
+}
+
+// TrackPopupMenu pumps messages: do not hold a STATE borrow while the menu is open.
+fn choose(hwnd: HWND, l: LPARAM, source: Option<usize>, p: P) {
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        let mut at = POINT {
+            x: l.0 as i16 as i32,
+            y: (l.0 >> 16) as i16 as i32,
+        };
+        if ClientToScreen(hwnd, &mut at).as_bool()
+            && AppendMenuW(menu, MF_STRING, 1, w!("Элемент")).is_ok()
+            && AppendMenuW(menu, MF_STRING, 2, w!("Экран")).is_ok()
+        {
+            let choice = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_NONOTIFY,
+                at.x,
+                at.y,
+                0,
+                hwnd,
+                None,
+            )
+            .0;
+            if matches!(choice, 1 | 2) {
+                update(|s| {
+                    s.editor.create(source, p, choice == 2);
+                    if let Some(n) = s.editor.map.nodes.last() {
+                        let (x, y) = s.c.screen((n.x + W, n.y + H));
+                        if x > s.size.0 - 12. || y > s.size.1 - 80. || s.c.screen((n.x, n.y)).1 < 0.
+                        {
+                            s.c = Camera::fit(&s.editor.map, s.size);
+                        }
+                    }
+                    true
+                })
+            }
+        }
+        let _ = DestroyMenu(menu);
     }
 }

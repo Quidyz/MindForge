@@ -1,3 +1,4 @@
+use crate::commands::Editor;
 use crate::{canvas::*, model::*};
 use windows::{
     Foundation::{Numerics::*, Size},
@@ -187,7 +188,7 @@ impl Renderer {
             })
         }
     }
-    pub fn draw(&mut self, m: &Map, c: &Camera, size: P, d: f32) -> Result<()> {
+    pub fn draw(&mut self, editor: &Editor, c: &Camera, size: P, d: f32) -> Result<()> {
         unsafe {
             let (x, y) = panel(size);
             if self.last != Some((size, d)) {
@@ -237,7 +238,7 @@ impl Renderer {
             self.graph.paint(size, d, |dc| {
                 let rt: &ID2D1RenderTarget = dc;
                 if !glass {
-                    return scene(rt, m, c, size, &self.fonts);
+                    return scene(rt, editor, c, size, &self.fonts);
                 }
                 // Sample this frame's graph for the panel without reading back GPU pixels.
                 let tmp = match rt.CreateCompatibleRenderTarget(
@@ -252,12 +253,12 @@ impl Renderer {
                     Ok(tmp) => tmp,
                     Err(e) => {
                         eprintln!("CreateCompatibleRenderTarget: {e:?}");
-                        return scene(rt, m, c, size, &self.fonts);
+                        return scene(rt, editor, c, size, &self.fonts);
                     }
                 };
                 tmp.BeginDraw();
                 tmp.Clear(None);
-                let result = scene(&tmp, m, c, size, &self.fonts);
+                let result = scene(&tmp, editor, c, size, &self.fonts);
                 tmp.EndDraw(None, None)?;
                 result?;
                 let b = tmp.GetBitmap()?;
@@ -330,12 +331,13 @@ fn label(
 }
 fn scene(
     rt: &ID2D1RenderTarget,
-    m: &Map,
+    editor: &Editor,
     c: &Camera,
     size: P,
     fonts: &[IDWriteTextFormat],
 ) -> Result<()> {
     unsafe {
+        let m = &editor.map;
         let mut transform = Matrix3x2::default();
         rt.GetTransform(&mut transform);
         let b = rt.CreateSolidColorBrush(&color(0x9ca9db, 0.26), None)?;
@@ -368,16 +370,7 @@ fn scene(
             ..Default::default()
         });
         let factory = rt.GetFactory()?;
-        for e in &m.edges {
-            let endpoint = |a: &Endpoint| {
-                m.nodes
-                    .iter()
-                    .find(|n| n.id == a.node)
-                    .map(|n| port(n, a.port == "out"))
-            };
-            let (Some(a), Some(z)) = (endpoint(&e.from), endpoint(&e.to)) else {
-                continue;
-            };
+        let curve = |a: P, z: P, preview: bool| -> Result<()> {
             let path = factory.CreatePathGeometry()?;
             let sink = path.Open()?;
             let dx = ((z.0 - a.0).abs() * 0.5).max(56.);
@@ -389,10 +382,27 @@ fn scene(
             });
             sink.EndFigure(D2D1_FIGURE_END_OPEN);
             sink.Close()?;
-            b.SetColor(&color(0xa698ff, 1.));
-            rt.DrawGeometry(&path, &b, 2.5, None)
+            b.SetColor(&color(if preview { 0x85e9ff } else { 0xa698ff }, 1.));
+            rt.DrawGeometry(&path, &b, 2.5, None);
+            Ok(())
+        };
+        for e in &m.edges {
+            let endpoint = |a: &Endpoint| {
+                m.nodes
+                    .iter()
+                    .find(|n| n.id == a.node)
+                    .map(|n| port(n, a.port == "out"))
+            };
+            let (Some(a), Some(z)) = (endpoint(&e.from), endpoint(&e.to)) else {
+                continue;
+            };
+            curve(a, z, false)?;
         }
-        for n in &m.nodes {
+        if let Some((i, p)) = editor.wire {
+            curve(port(&m.nodes[i], true), p, true)?;
+        }
+        for (i, n) in m.nodes.iter().enumerate() {
+            let selected = editor.selected == Some(i);
             let (x, y) = (n.x, n.y);
             let card = rounded_rect((x, y), (W, H), 20.);
             let screen = n.r#type == "screen";
@@ -401,8 +411,12 @@ fn scene(
             rt.FillRoundedRectangle(&rounded_rect((x, y + 6.), (W, H), 20.), &b);
             b.SetColor(&color(if screen { 0x202c44 } else { 0x2a2542 }, 1.));
             rt.FillRoundedRectangle(&card, &b);
-            b.SetColor(&color(accent, 0.5));
-            rt.DrawRoundedRectangle(&card, &b, 1., None);
+            b.SetColor(&if selected {
+                color(0xc5baff, 1.)
+            } else {
+                color(accent, 0.5)
+            });
+            rt.DrawRoundedRectangle(&card, &b, if selected { 3. } else { 1. }, None);
             let text = |i: usize, s: &str, dy: f32, h: f32, v: u32| {
                 b.SetColor(&color(v, 1.));
                 label(rt, &b, &fonts[i], s, (x + 16., y + dy), (232., h))
@@ -420,7 +434,17 @@ fn scene(
             );
             text(1, &n.title, 36., 26., 0xf7f7ff);
             text(2, &n.description, 66., 40., 0xc3cae0);
-            text(0, "Демо", 117., 20., accent)
+            text(
+                0,
+                if selected {
+                    "Выбрано  ·  Del — удалить"
+                } else {
+                    "Демо"
+                },
+                117.,
+                20.,
+                accent,
+            )
         }
         for n in &m.nodes {
             for out in [false, true] {

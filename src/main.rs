@@ -1,4 +1,5 @@
 mod canvas;
+mod commands;
 mod model;
 mod platform;
 mod render;
