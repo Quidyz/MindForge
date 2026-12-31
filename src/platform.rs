@@ -51,9 +51,21 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     unsafe {
         if matches!(
             msg,
-            WM_LBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEWHEEL | WM_KEYDOWN | WM_SIZE | WM_COMMAND
+            WM_LBUTTONDOWN
+                | WM_LBUTTONDBLCLK
+                | WM_RBUTTONUP
+                | WM_MOUSEWHEEL
+                | WM_KEYDOWN
+                | WM_SIZE
+                | WM_COMMAND
         ) {
             stop_motion(hwnd);
+            if matches!(
+                msg,
+                WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONUP | WM_KEYDOWN
+            ) {
+                update(|s| std::mem::take(&mut s.editor.no_match));
+            }
         }
         match msg {
             WM_GETMINMAXINFO => {
@@ -154,10 +166,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                         if s.drag.take().is_some() {
                             s.editor.finish(true)
                         } else {
+                            s.editor.edge = None;
                             s.editor.selected = None
                         }
                     } else if s.drag.is_some() {
                         return false;
+                    } else if ctrl && key == VK_D.0 {
+                        s.duplicate();
                     } else if key == VK_DELETE.0 {
                         s.editor.delete()
                     } else if ctrl && (key == VK_Z.0 || key == VK_Y.0) {
@@ -175,19 +190,56 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             WM_RBUTTONUP => {
                 close_field(hwnd, true);
                 let mut at = None;
+                let mut context = None;
                 update(|s| {
                     let p = pointer(l, s.dpi);
-                    if s.drag.is_none() && s.hit(p) == Hit::Background {
-                        at = Some(s.c.world(p))
+                    if s.drag.is_some() {
+                        return false;
                     }
-                    false
+                    match s.hit(p) {
+                        Hit::Background => at = Some(s.c.world(p)),
+                        Hit::Card(i) => {
+                            s.editor.edge = None;
+                            s.editor.selected = Some(i);
+                            context = Some(true)
+                        }
+                        Hit::Edge(i) => {
+                            s.editor.edge = Some(i);
+                            s.editor.selected = None;
+                            context = Some(false)
+                        }
+                        _ => {}
+                    }
+                    context.is_some()
                 });
+                if let Some(card) = context
+                    && let Err(e) = context_menu(hwnd, l, card)
+                {
+                    eprintln!("Context menu: {e:?}")
+                }
                 if let Some(p) = at {
                     choose(hwnd, l, None, p)
                 }
             }
-            WM_LBUTTONDOWN => {
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 close_field(hwnd, true);
+                if msg == WM_LBUTTONDBLCLK {
+                    let mut rename = false;
+                    update(|s| {
+                        if s.drag.is_none()
+                            && let Hit::Card(i) = s.hit(pointer(l, s.dpi))
+                        {
+                            s.editor.edge = None;
+                            s.editor.selected = Some(i);
+                            rename = true;
+                        }
+                        rename
+                    });
+                    if rename {
+                        open_field(hwnd, 0);
+                        return LRESULT(0);
+                    }
+                }
                 let button = STATE.with_borrow(|slot| {
                     let s = slot.as_ref()?;
                     if s.drag.is_some() {
@@ -226,7 +278,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     }
                     let p = pointer(l, s.dpi);
                     let a = s.hit(p);
+                    s.editor.edge = None;
                     match a {
+                        Hit::Edge(i) => {
+                            s.editor.selected = None;
+                            s.editor.edge = Some(i);
+                            return true;
+                        }
                         Hit::Panel => {
                             s.c = Camera::fit(&s.editor.map, workspace(s.size, s.editor.selected));
                             return true;
@@ -322,6 +380,7 @@ pub fn run() -> Result<()> {
         })
         .inspect_err(|e| eprintln!("CreateDispatcherQueueController: {e:?}"))?;
         let class = WNDCLASSW {
+            style: CS_DBLCLKS,
             hInstance: GetModuleHandleW(None)?.into(),
             lpszClassName: w!("MindForge"),
             lpfnWndProc: Some(proc),
@@ -509,9 +568,7 @@ fn close_field(hwnd: HWND, apply: bool) {
                     let value = String::from_utf16_lossy(&buf[..len as usize]);
                     if i == SEARCH {
                         s.query = value;
-                        if !s.find_next() && !s.query.is_empty() {
-                            s.editor.selected = None;
-                        }
+                        s.find_next();
                     } else {
                         s.editor.edit(i, value)
                     }
@@ -570,7 +627,15 @@ fn open_field(hwnd: HWND, i: usize) {
 
 const SEARCH: usize = usize::MAX;
 impl State {
+    fn duplicate(&mut self) {
+        self.editor.duplicate();
+        if let Some(i) = self.editor.selected {
+            self.reveal(i)
+        }
+    }
     fn reveal(&mut self, i: usize) {
+        self.editor.edge = None;
+        self.editor.no_match = false;
         self.editor.selected = Some(i);
         let n = &self.editor.map.nodes[i];
         let (w, h) = workspace(self.size, self.editor.selected);
@@ -584,6 +649,7 @@ impl State {
         );
     }
     fn find_next(&mut self) -> bool {
+        self.editor.no_match = false;
         let query = self.query.trim().to_lowercase();
         if self.drag.is_some() || query.is_empty() {
             return false;
@@ -597,7 +663,58 @@ impl State {
                 return true;
             }
         }
-        false
+        self.editor.no_match = true;
+        true
+    }
+}
+fn context_menu(hwnd: HWND, l: LPARAM, card: bool) -> Result<()> {
+    unsafe {
+        let menu = CreatePopupMenu()?;
+        let result = (|| -> Result<i32> {
+            if card {
+                AppendMenuW(menu, MF_STRING, 1, w!("Переименовать\tF2"))?;
+                AppendMenuW(menu, MF_STRING, 2, w!("Дублировать\tCtrl+D"))?;
+            }
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                3,
+                if card {
+                    w!("Удалить карточку\tDel")
+                } else {
+                    w!("Удалить связь\tDel")
+                },
+            )?;
+            let mut at = POINT {
+                x: l.0 as i16 as i32,
+                y: (l.0 >> 16) as i16 as i32,
+            };
+            ClientToScreen(hwnd, &mut at).ok()?;
+            Ok(TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_NONOTIFY,
+                at.x,
+                at.y,
+                0,
+                hwnd,
+                None,
+            )
+            .0)
+        })();
+        DestroyMenu(menu)?;
+        match result? {
+            1 => open_field(hwnd, 0),
+            2 => update(|s| {
+                s.duplicate();
+                true
+            }),
+            3 => update(|s| {
+                s.editor.delete();
+                true
+            }),
+            _ => {}
+        }
+        Ok(())
     }
 }
 fn stop_motion(hwnd: HWND) {

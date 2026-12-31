@@ -2,10 +2,13 @@ use crate::{canvas::*, model::*};
 
 #[derive(Clone, PartialEq)]
 struct Snapshot {
+    edge: Option<usize>,
     map: Map,
     selected: Option<usize>,
 }
 pub struct Editor {
+    pub no_match: bool,
+    pub edge: Option<usize>,
     pub map: Map,
     pub selected: Option<usize>,
     pub wire: Option<(usize, &'static str, P)>,
@@ -32,6 +35,8 @@ impl Editor {
         Self {
             map,
             selected: None,
+            edge: None,
+            no_match: false,
             wire: None,
             before: None,
             undo: vec![],
@@ -44,10 +49,12 @@ impl Editor {
         Snapshot {
             map: self.map.clone(),
             selected: self.selected,
+            edge: self.edge,
         }
     }
     fn restore(&mut self, s: Snapshot) {
         self.map = s.map;
+        self.edge = s.edge;
         self.selected = s.selected
     }
     pub fn begin(&mut self) {
@@ -86,6 +93,13 @@ impl Editor {
         }
     }
     pub fn delete(&mut self) {
+        if let Some(i) = self.edge {
+            self.begin();
+            self.map.edges.remove(i);
+            self.edge = None;
+            self.finish(false);
+            return;
+        }
         if let Some(i) = self.selected {
             self.begin();
             let id = self.map.nodes.remove(i).id;
@@ -97,7 +111,25 @@ impl Editor {
         }
     }
     pub fn create(&mut self, source: Option<(usize, &str)>, p: P, kind_index: usize) {
+        self.insert(source, p, kind_index, None)
+    }
+    pub fn duplicate(&mut self) {
+        let Some(i) = self.selected else { return };
+        let n = self.map.nodes[i].clone();
+        let Some(kind) = KINDS.iter().position(|k| k.0 == n.r#type) else {
+            return;
+        };
+        self.insert(None, (n.x, n.y + H * 1.5 + 24.), kind, Some(n))
+    }
+    fn insert(
+        &mut self,
+        source: Option<(usize, &str)>,
+        p: P,
+        kind_index: usize,
+        copy: Option<Node>,
+    ) {
         self.begin();
+        self.edge = None;
         self.serial += 1;
         while self
             .map
@@ -132,6 +164,12 @@ impl Editor {
             x: p.0,
             y,
         });
+        if let Some(n) = copy {
+            let new = &mut self.map.nodes[i];
+            new.title = format!("{} — копия", n.title);
+            new.description = n.description;
+            new.properties = n.properties;
+        }
         if let Some((from, key)) = source {
             self.link(from, key, i)
         }
@@ -217,6 +255,25 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn disconnect_and_duplicate() {
+        let mut e = Editor::new(demo());
+        e.edge = Some(0);
+        e.delete();
+        assert!(e.map.edges.is_empty());
+        assert_eq!(e.map.nodes.len(), 2);
+        e.history(false);
+        assert!(e.map == demo());
+        assert_eq!(e.edge, Some(0));
+        e.edge = None;
+        e.selected = Some(1);
+        e.duplicate();
+        assert_eq!(e.map.nodes[2].properties, e.map.nodes[1].properties);
+        assert_ne!(e.map.nodes[2].id, e.map.nodes[1].id);
+        assert_eq!(e.map.edges.len(), 1);
+        e.history(false);
+        assert!(e.map == demo());
+    }
     #[test]
     fn calculator_branches_and_return() {
         let mut e = Editor::new(demo());

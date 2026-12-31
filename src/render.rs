@@ -475,8 +475,8 @@ fn scene(
         });
         let factory = rt.GetFactory()?;
         let view = Viewport::new(c, size);
-        let curve = |a: P, z: P, preview: bool| -> Result<()> {
-            let dx = ((z.0 - a.0).abs() * 0.5).max(56.);
+        let curve = |a: P, z: P, preview: bool, selected: bool| -> Result<()> {
+            let dx = handle(a, z);
             if !view.curve(a, z, dx) {
                 return Ok(());
             }
@@ -491,27 +491,29 @@ fn scene(
             sink.EndFigure(D2D1_FIGURE_END_OPEN);
             sink.Close()?;
             b.SetColor(&color(
-                if preview {
+                if selected {
+                    ink(0xffc17b, 0xa54a00)
+                } else if preview {
                     ink(0x85e9ff, 0x00799d)
                 } else {
                     ink(0xa698ff, 0x644acf)
                 },
                 1.,
             ));
-            rt.DrawGeometry(&path, &b, 2.5, None);
+            rt.DrawGeometry(&path, &b, if selected { 5. / c.z } else { 2.5 }, None);
             Ok(())
         };
         let index: std::collections::HashMap<_, _> =
             m.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
         let endpoint = |a: &Endpoint| index.get(a.node.as_str()).map(|n| port(n, &a.port));
-        for e in &m.edges {
+        for (i, e) in m.edges.iter().enumerate() {
             let (Some(a), Some(z)) = (endpoint(&e.from), endpoint(&e.to)) else {
                 continue;
             };
-            curve(a, z, false)?;
+            curve(a, z, false, editor.edge == Some(i))?;
         }
         if let Some((i, key, p)) = editor.wire {
-            curve(port(&m.nodes[i], key), p, true)?;
+            curve(port(&m.nodes[i], key), p, true, false)?;
         }
         for (i, n) in m.nodes.iter().enumerate() {
             if !view.card(n) {
@@ -670,6 +672,38 @@ fn overlay(
         let fill = ink(0x23263e, 0xffffff);
         let text = ink(0xf5f3ff, 0x20243d);
         let edge = ink(0xa6a7df, 0x756cb0);
+        if m.nodes.is_empty() {
+            let (x, y) = (space.0 / 2., space.1 / 2.);
+            b.SetColor(&color(text, 1.));
+            label(
+                rt,
+                &b,
+                &fonts[4],
+                "Создайте первую карточку",
+                (x - 168., y - 46.),
+                (360., 42.),
+            );
+            b.SetColor(&color(ink(0xc3cae0, 0x424963), 1.));
+            label(
+                rt,
+                &b,
+                &fonts[2],
+                "Нажмите «+» внизу или щёлкните правой кнопкой на холсте.",
+                (x - 200., y + 4.),
+                (410., 48.),
+            );
+        }
+        if editor.no_match || editor.edge.is_some() {
+            let (x, y) = (space.0 / 2. - 150., space.1 - 122.);
+            surface(&rounded_rect((x, y), (300., 36.), 18.), fill);
+            b.SetColor(&color(text, 1.));
+            let (msg, pad) = if editor.no_match {
+                ("Совпадений нет · Ctrl+F для поиска", 30.)
+            } else {
+                ("Связь выбрана · Del — удалить", 48.)
+            };
+            label(rt, &b, &fonts[2], msg, (x + pad, y + 8.), (280., 24.));
+        }
         let chip = |x: f32, w: f32| {
             let shape = rounded_rect((x, ay), (w, 40.), 20.);
             surface(&shape, fill);

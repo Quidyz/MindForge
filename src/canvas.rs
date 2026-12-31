@@ -127,6 +127,7 @@ impl Camera {
 }
 #[derive(Debug, PartialEq)]
 pub enum Hit {
+    Edge(usize),
     Panel,
     Port(usize, &'static str),
     Card(usize),
@@ -150,7 +151,58 @@ pub fn hit(m: &Map, c: &Camera, size: P, p: P) -> Hit {
             return Hit::Card(i);
         }
     }
+    let index: std::collections::HashMap<_, _> = m.nodes.iter().map(|n| (&n.id, n)).collect();
+    let endpoint = |e: &Endpoint| index.get(&e.node).map(|n| port(n, &e.port));
+    for (i, e) in m.edges.iter().enumerate().rev() {
+        if let (Some(a), Some(b)) = (endpoint(&e.from), endpoint(&e.to)) {
+            let dx = handle(a, b);
+            if near_curve(p, [a, (a.0 + dx, a.1), (b.0 - dx, b.1), b], 6. / c.z, 0) {
+                return Hit::Edge(i);
+            }
+        }
+    }
     Hit::Background
+}
+pub fn handle(a: P, b: P) -> f32 {
+    ((b.0 - a.0).abs() * 0.5).max(56.)
+}
+// Subdivide only spans whose control hull can contain the pointer.
+fn near_curve(p: P, points: [P; 4], r: f32, depth: u8) -> bool {
+    if points.iter().all(|q| q.0 < p.0 - r)
+        || points.iter().all(|q| q.0 > p.0 + r)
+        || points.iter().all(|q| q.1 < p.1 - r)
+        || points.iter().all(|q| q.1 > p.1 + r)
+    {
+        return false;
+    }
+    let [a, b, c, d] = points;
+    let distance = |q: P| {
+        let (x, y) = (d.0 - a.0, d.1 - a.1);
+        let t =
+            (((q.0 - a.0) * x + (q.1 - a.1) * y) / (x * x + y * y).max(f32::EPSILON)).clamp(0., 1.);
+        (q.0 - a.0 - t * x).hypot(q.1 - a.1 - t * y)
+    };
+    if depth >= 16 || distance(b).max(distance(c)) < r / 8. {
+        return distance(p) <= r;
+    }
+    let mid = |a: P, b: P| ((a.0 + b.0) / 2., (a.1 + b.1) / 2.);
+    let (ab, bc, cd) = (mid(a, b), mid(b, c), mid(c, d));
+    let (l, h) = (mid(ab, bc), mid(bc, cd));
+    let m = mid(l, h);
+    near_curve(p, [a, ab, l, m], r, depth + 1) || near_curve(p, [m, h, cd, d], r, depth + 1)
+}
+#[test]
+fn edge_tolerance_in_dips() {
+    let m = demo();
+    for z in [0.2, 1., 3.] {
+        let c = Camera {
+            z,
+            offset: (100., 100.),
+        };
+        let (x, y) = c.screen((327., 120.));
+        assert_eq!(hit(&m, &c, (1500., 900.), (x, y + 3.)), Hit::Edge(0));
+        assert_eq!(hit(&m, &c, (1500., 900.), (x, y + 30.)), Hit::Background);
+    }
 }
 #[test]
 fn transforms() {
