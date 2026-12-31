@@ -1,0 +1,2 @@
+#!/bin/sh
+exec pwsh.exe -NoProfile -File .githooks/check.ps1
