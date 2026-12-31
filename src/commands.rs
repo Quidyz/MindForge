@@ -2,7 +2,7 @@ mod layout;
 use crate::{canvas::*, model::*};
 pub use layout::Layout;
 mod group;
-pub use group::Clip;
+pub use group::{Clip, StyleChange};
 use std::collections::BTreeSet;
 
 #[derive(Clone, PartialEq)]
@@ -188,6 +188,7 @@ impl Editor {
             r#type: kind.into(),
             title: format!("{title} {}", self.serial),
             description: String::new(),
+            appearance: Default::default(),
             properties: Default::default(),
             x: p.0,
             y,
@@ -197,6 +198,7 @@ impl Editor {
             new.title = format!("{} — копия", n.title);
             new.description = n.description;
             new.properties = n.properties;
+            new.appearance = n.appearance;
         }
         if let Some((from, key)) = source {
             self.link(from, key, i)

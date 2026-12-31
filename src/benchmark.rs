@@ -18,6 +18,7 @@ fn graph(count: usize) -> Editor {
             r#type: "action".into(),
             title: format!("Действие №{i}"),
             description: "Проверка нагрузки на холст".into(),
+            appearance: Default::default(),
             properties: Default::default(),
             x: (i % cols) as f32 * 330.,
             y: (i / cols) as f32 * 210.,

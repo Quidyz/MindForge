@@ -36,7 +36,7 @@ impl Editor {
                     n.x <= a.0.max(b.0)
                         && n.x + W >= a.0.min(b.0)
                         && n.y <= a.1.max(b.1)
-                        && n.y + H >= a.1.min(b.1)
+                        && n.y + n.height() >= a.1.min(b.1)
                 })
                 .map(|(i, _)| i)
                 .collect(),
@@ -92,7 +92,7 @@ impl Editor {
             left = left.min(n.x);
             right = right.max(n.x + W);
             top = top.min(n.y);
-            bottom = bottom.max(n.y + H)
+            bottom = bottom.max(n.y + n.height())
         }
         let (mut dx, mut dy) = center.map_or((0., bottom - top + 24.), |(x, y)| {
             (x - (left + right) / 2., y - (top + bottom) / 2.)
@@ -204,4 +204,110 @@ fn internal_only() {
     crate::storage::encode(&e.map).unwrap();
     e.toggle(12);
     assert_eq!(e.selected, Some(13));
+}
+
+pub enum StyleChange {
+    Color,
+    Symbol,
+    Compact,
+    Fold,
+    Group(String),
+    Reset,
+}
+impl Editor {
+    pub fn first_selected(&self) -> Option<usize> {
+        self.selected.or_else(|| self.group.first().copied())
+    }
+    pub fn select_named(&mut self) {
+        let Some(i) = self.first_selected() else {
+            return;
+        };
+        let name = &self.map.nodes[i].appearance.group;
+        if !name.is_empty() {
+            self.select(
+                self.map
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, n)| n.appearance.group == *name)
+                    .map(|(i, _)| i)
+                    .collect(),
+            )
+        }
+    }
+    pub fn style(&mut self, change: StyleChange) {
+        let Some(i) = self.first_selected() else {
+            return;
+        };
+        self.begin();
+        let base = self.map.nodes[i].appearance.clone();
+        for j in self.group.iter().copied().chain(self.selected) {
+            let a = &mut self.map.nodes[j].appearance;
+            match &change {
+                StyleChange::Color => {
+                    a.tint = match base.tint {
+                        Tint::Auto => Tint::Mint,
+                        Tint::Mint => Tint::Gold,
+                        Tint::Gold => Tint::Rose,
+                        Tint::Rose => Tint::Blue,
+                        Tint::Blue => Tint::Auto,
+                    }
+                }
+                StyleChange::Symbol => {
+                    a.icon = match base.icon {
+                        Icon::None => Icon::Star,
+                        Icon::Star => Icon::Flag,
+                        Icon::Flag => Icon::Check,
+                        Icon::Check => Icon::Diamond,
+                        Icon::Diamond => Icon::None,
+                    }
+                }
+                StyleChange::Compact => a.compact = !base.compact,
+                StyleChange::Fold => a.folded = !base.folded,
+                StyleChange::Group(name) => a.group = name.trim().to_owned(),
+                StyleChange::Reset => {
+                    *a = Appearance {
+                        group: std::mem::take(&mut a.group),
+                        ..Default::default()
+                    }
+                }
+            }
+        }
+        self.finish(false)
+    }
+}
+#[test]
+fn appearance_roundtrip_and_group_history() {
+    let mut e = Editor::new(demo());
+    assert!(
+        !serde_json::to_string(&e.map)
+            .unwrap()
+            .contains("appearance")
+    );
+    e.select([0, 1].into());
+    e.style(StyleChange::Group(" Раздел ".into()));
+    e.style(StyleChange::Color);
+    e.style(StyleChange::Symbol);
+    e.style(StyleChange::Compact);
+    e.style(StyleChange::Fold);
+    let saved = serde_json::to_string(&e.map).unwrap();
+    assert!(serde_json::from_str::<Map>(&saved).unwrap() == e.map);
+    e.history(false);
+    assert!(
+        e.map
+            .nodes
+            .iter()
+            .all(|n| !n.appearance.folded && n.appearance.compact)
+    );
+    e.history(true);
+    e.select([1].into());
+    e.select_named();
+    assert_eq!(e.group.len(), 2);
+    e.style(StyleChange::Reset);
+    assert!(
+        e.map
+            .nodes
+            .iter()
+            .all(|n| n.appearance.group == "Раздел" && !n.appearance.folded)
+    );
 }

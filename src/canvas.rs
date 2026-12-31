@@ -8,13 +8,24 @@ pub const PANEL: P = (406., 52.);
 pub fn panel((w, h): P) -> P {
     ((w - PANEL.0) / 2., h - 72.)
 }
+impl Node {
+    pub fn height(&self) -> f32 {
+        if self.appearance.folded {
+            74.
+        } else if self.appearance.compact {
+            116.
+        } else {
+            H
+        }
+    }
+}
 pub fn port(n: &Node, key: &str) -> P {
     (
         n.x + if key == "in" { 0. } else { W },
         n.y + match key {
-            "yes" => 44.,
-            "no" => 105.,
-            _ => H / 2.,
+            "yes" => 44. * n.height() / H,
+            "no" => 105. * n.height() / H,
+            _ => n.height() / 2.,
         },
     )
 }
@@ -61,7 +72,7 @@ impl Viewport {
         n.x - 10. <= self.max.0
             && n.x + W + 10. >= self.min.0
             && n.y - 10. <= self.max.1
-            && n.y + H + 10. >= self.min.1
+            && n.y + n.height() + 10. >= self.min.1
     }
     // Include both control points: a backwards curve can leave its endpoints' box.
     pub fn curve(&self, a: P, b: P, dx: f32) -> bool {
@@ -119,7 +130,7 @@ impl Camera {
             l = l.min(n.x);
             t = t.min(n.y);
             r = r.max(n.x + W);
-            b = b.max(n.y + H)
+            b = b.max(n.y + n.height())
         }
         let z = ((w - 112.) / (r - l))
             .min((h - 204.) / (b - t))
@@ -151,7 +162,7 @@ pub fn mini_camera(m: &Map, c: &Camera, size: P) -> Camera {
         l = l.min(n.x);
         t = t.min(n.y);
         r = r.max(n.x + W);
-        b = b.max(n.y + H)
+        b = b.max(n.y + n.height())
     }
     let z = ((MINI.0 - 20.) / (r - l)).min((MINI.1 - 20.) / (b - t));
     let (x, y) = mini_origin(size);
@@ -192,7 +203,7 @@ pub fn hit(m: &Map, c: &Camera, size: P, p: P) -> Hit {
         }
     }
     for (i, n) in m.nodes.iter().enumerate().rev() {
-        if rounded(p, (n.x, n.y), (W, H), 20.) {
+        if rounded(p, (n.x, n.y), (W, n.height()), 20.) {
             return Hit::Card(i);
         }
     }

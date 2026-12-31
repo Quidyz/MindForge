@@ -531,15 +531,23 @@ fn scene(
             }
             let selected = editor.includes(i);
             let (x, y) = (n.x, n.y);
-            let card = rounded_rect((x, y), (W, H), 20.);
+            let card = rounded_rect((x, y), (W, n.height()), 20.);
             let screen = n.r#type == "screen";
-            let accent = if screen {
-                ink(0x90caff, 0x165a9e)
-            } else {
-                ink(0xb4a6ff, 0x6045ba)
+            let accent = match n.appearance.tint {
+                Tint::Mint => ink(0x71e5bf, 0x006948),
+                Tint::Gold => ink(0xffcb76, 0x844500),
+                Tint::Rose => ink(0xff95bc, 0x9e2156),
+                Tint::Blue => ink(0x79ceff, 0x005a99),
+                Tint::Auto => {
+                    if screen {
+                        ink(0x90caff, 0x165a9e)
+                    } else {
+                        ink(0xb4a6ff, 0x6045ba)
+                    }
+                }
             };
             b.SetColor(&color(0x050611, if light { 0.08 } else { 0.35 }));
-            rt.FillRoundedRectangle(&rounded_rect((x, y + 6.), (W, H), 20.), &b);
+            rt.FillRoundedRectangle(&rounded_rect((x, y + 6.), (W, n.height()), 20.), &b);
             b.SetColor(&color(
                 if screen {
                     ink(0x202c44, 0xf8fcff)
@@ -563,12 +571,57 @@ fn scene(
                 .iter()
                 .find(|k| k.0 == n.r#type)
                 .map_or("Узел", |k| k.1);
+            let symbol = match n.appearance.icon {
+                Icon::None => "",
+                Icon::Star => "★ ",
+                Icon::Flag => "⚑ ",
+                Icon::Check => "✓ ",
+                Icon::Diamond => "◆ ",
+            };
+            let mut heading = format!("{symbol}{}", kind.to_uppercase());
+            if !n.appearance.group.is_empty() {
+                heading.push_str("  ·  ");
+                heading.push_str(&n.appearance.group);
+            }
+            if n.appearance.folded || n.appearance.compact {
+                let branch = n.r#type == "condition";
+                let w = if branch { 186. } else { 232. };
+                b.SetColor(&color(accent, 1.));
+                label(rt, &b, &fonts[0], &heading, (x + 16., y + 12.), (w, 19.));
+                b.SetColor(&color(ink(0xf7f7ff, 0x151930), 1.));
+                label(rt, &b, &fonts[1], &n.title, (x + 16., y + 35.), (w, 28.));
+                if !n.appearance.folded {
+                    b.SetColor(&color(ink(0xc3cae0, 0x424963), 1.));
+                    label(
+                        rt,
+                        &b,
+                        &fonts[2],
+                        &n.description,
+                        (x + 16., y + 64.),
+                        (w, 40.),
+                    );
+                }
+                if branch {
+                    for (key, name) in [("yes", "Да"), ("no", "Нет")] {
+                        b.SetColor(&color(accent, 1.));
+                        label(
+                            rt,
+                            &b,
+                            &fonts[0],
+                            name,
+                            (x + 220., port(n, key).1 - 9.),
+                            (36., 19.),
+                        );
+                    }
+                }
+                continue;
+            }
             if c.z < 0.65 {
                 let branch = n.r#type == "condition";
                 let warning = !m.missing(n).is_empty();
                 text(
                     5,
-                    &kind.to_uppercase(),
+                    &heading,
                     15.,
                     30.,
                     if warning {
@@ -595,7 +648,7 @@ fn scene(
                 }
                 continue;
             }
-            text(0, &kind.to_uppercase(), 14., 18., accent);
+            text(0, &heading, 14., 18., accent);
             let branch = n.r#type == "condition";
             let width = if branch { 188. } else { 232. };
             b.SetColor(&color(ink(0xf7f7ff, 0x151930), 1.));
@@ -693,7 +746,7 @@ fn scene(
                 rt.FillRectangle(
                     &rect(
                         mini.screen((n.x, n.y)),
-                        ((W * mini.z).max(1.), (H * mini.z).max(1.)),
+                        ((W * mini.z).max(1.), (n.height() * mini.z).max(1.)),
                     ),
                     &b,
                 )

@@ -10,6 +10,8 @@ pub struct Map {
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Node {
+    #[serde(default, skip_serializing_if = "Appearance::is_default")]
+    pub appearance: Appearance,
     pub id: String,
     pub r#type: String,
     pub title: String,
@@ -111,4 +113,37 @@ impl Map {
             _ => "Нет связей: Да и Нет",
         }
     }
+}
+
+#[derive(Default, Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Appearance {
+    pub tint: Tint,
+    pub icon: Icon,
+    pub compact: bool,
+    pub folded: bool,
+    pub group: String,
+}
+impl Appearance {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+#[derive(Default, Serialize, Deserialize, Clone, Copy, PartialEq)]
+pub enum Tint {
+    #[default]
+    Auto,
+    Mint,
+    Gold,
+    Rose,
+    Blue,
+}
+#[derive(Default, Serialize, Deserialize, Clone, Copy, PartialEq)]
+pub enum Icon {
+    #[default]
+    None,
+    Star,
+    Flag,
+    Check,
+    Diamond,
 }

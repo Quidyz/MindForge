@@ -21,14 +21,17 @@ impl<'a> Router<'a> {
                 n.x + W > a.0 + 0.01
                     && n.x < b.0 - 0.01
                     && n.y < a.1.max(b.1) + 12.
-                    && n.y + H > a.1.min(b.1) - 12.
+                    && n.y + n.height() > a.1.min(b.1) - 12.
             })
         {
             return Route::Direct(a, b);
         }
         // Merge blocked vertical intervals across the horizontal span. The nearest
         // free channel keeps return edges outside the source and destination.
-        let mut blocked: Vec<_> = nearby.iter().map(|n| (n.y - 24., n.y + H + 24.)).collect();
+        let mut blocked: Vec<_> = nearby
+            .iter()
+            .map(|n| (n.y - 24., n.y + n.height() + 24.))
+            .collect();
         blocked.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mid = (a.1 + b.1) / 2.;
         let mut low = mid;

@@ -1,4 +1,4 @@
-use crate::commands::{Editor, Layout};
+use crate::commands::{Editor, Layout, StyleChange};
 mod files;
 use crate::{canvas::*, model::*, render::Renderer};
 use std::cell::RefCell;
@@ -123,6 +123,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                                 },
                             );
                         }
+                        for id in 210..=216 {
+                            let enabled = s.editor.first_selected().is_some_and(|i| {
+                                id != 215 || !s.editor.map.nodes[i].appearance.group.is_empty()
+                            });
+                            let _ = EnableMenuItem(
+                                popup,
+                                id,
+                                if enabled { MF_ENABLED } else { MF_GRAYED },
+                            );
+                        }
                         for (id, enabled) in [
                             (201, !s.editor.map.nodes.is_empty()),
                             (207, s.editor.map.nodes.len() > 1),
@@ -150,6 +160,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             }
             WM_COMMAND if l.0 == 0 && (files::NEW..=files::CLOSE).contains(&w.0) => {
                 files::command(hwnd, w.0)
+            }
+            WM_COMMAND if l.0 == 0 && w.0 == 214 => {
+                close_field(hwnd, true);
+                open_field(hwnd, GROUP_NAME)
             }
             WM_COMMAND if l.0 == 0 && (201..201 + EDIT_COMMANDS.len()).contains(&w.0) => {
                 close_field(hwnd, true);
@@ -224,7 +238,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     } else if s.drag.is_some() {
                         return false;
                     } else if (ctrl && [VK_A, VK_C, VK_V, VK_D].contains(&VIRTUAL_KEY(key)))
-                        || (!ctrl && [VK_G, VK_M, VK_L, VK_H, VK_F8].contains(&VIRTUAL_KEY(key)))
+                        || (!ctrl
+                            && [VK_G, VK_M, VK_L, VK_H, VK_F8, VK_F5, VK_F4, VK_F6, VK_F7]
+                                .contains(&VIRTUAL_KEY(key)))
                     {
                         s.canvas_command(VIRTUAL_KEY(key))
                     } else if key == VK_DELETE.0 {
@@ -573,7 +589,7 @@ pub fn run() -> Result<()> {
                     {
                         let (_, i) = FIELD.get().unwrap();
                         close_field(hwnd, msg.wParam.0 != VK_ESCAPE.0 as usize);
-                        if msg.wParam.0 == VK_TAB.0 as usize && i != SEARCH {
+                        if msg.wParam.0 == VK_TAB.0 as usize && i < FIELDS.len() {
                             let delta = if GetKeyState(VK_SHIFT.0 as i32) < 0 {
                                 FIELDS.len() - 1
                             } else {
@@ -623,7 +639,7 @@ fn choose(hwnd: HWND, l: LPARAM, source: Option<(usize, &str)>, p: P) {
                 update(|s| {
                     s.editor.create(source, p, choice as usize - 1);
                     if let Some(n) = s.editor.map.nodes.last() {
-                        let (x, y) = s.c.screen((n.x + W, n.y + H));
+                        let (x, y) = s.c.screen((n.x + W, n.y + n.height()));
                         if x > s.size.0 - SIDE - 12.
                             || y > s.size.1 - 80.
                             || s.c.screen((n.x, n.y)).1 < 0.
@@ -669,7 +685,9 @@ fn close_field(hwnd: HWND, apply: bool) {
             if apply {
                 update(|s| {
                     let value = String::from_utf16_lossy(&buf[..len as usize]);
-                    if i == SEARCH {
+                    if i == GROUP_NAME {
+                        s.editor.style(StyleChange::Group(value))
+                    } else if i == SEARCH {
                         s.query = value;
                         s.find_next();
                     } else {
@@ -688,10 +706,16 @@ fn open_field(hwnd: HWND, i: usize) {
             if s.drag.is_some() {
                 return None;
             }
-            if i == SEARCH {
+            if i == SEARCH || i == GROUP_NAME {
                 let (x, y) = panel(workspace(s.size, s.editor.selected));
                 return Some((
-                    HSTRING::from(&s.query),
+                    HSTRING::from(if i == GROUP_NAME {
+                        &s.editor.map.nodes[s.editor.first_selected()?]
+                            .appearance
+                            .group
+                    } else {
+                        &s.query
+                    }),
                     ((x + 14., y + 8.), (PANEL.0 - 28., 36.)),
                     s.dpi,
                 ));
@@ -728,7 +752,7 @@ fn open_field(hwnd: HWND, i: usize) {
     }
 }
 
-const EDIT_COMMANDS: [(VIRTUAL_KEY, &str); 9] = [
+const EDIT_COMMANDS: [(VIRTUAL_KEY, &str); 16] = [
     (VK_A, "Выделить всё\tCtrl+A"),
     (VK_C, "Копировать\tCtrl+C"),
     (VK_V, "Вставить\tCtrl+V"),
@@ -738,7 +762,15 @@ const EDIT_COMMANDS: [(VIRTUAL_KEY, &str); 9] = [
     (VK_L, "Авторасстановка всей карты\tL"),
     (VK_H, "Выстроить выделенные в ряд\tH"),
     (VK_F8, "Выстроить выделенные в столбец\tF8"),
+    (VK_F5, "Следующий цвет\tF3"),
+    (VK_F4, "Следующий значок\tF4"),
+    (VK_F6, "Компактный размер\tF6"),
+    (VK_F7, "Свернуть / развернуть\tF7"),
+    (VK_F9, "Название группы…"),
+    (VK_F10, "Выделить одноимённую группу"),
+    (VK_F11, "Сбросить оформление"),
 ];
+const GROUP_NAME: usize = usize::MAX - 1;
 const SEARCH: usize = usize::MAX;
 impl State {
     fn canvas_command(&mut self, key: VIRTUAL_KEY) {
@@ -764,6 +796,12 @@ impl State {
                 }
             }
             VK_D => self.duplicate(),
+            VK_F5 => self.editor.style(StyleChange::Color),
+            VK_F4 => self.editor.style(StyleChange::Symbol),
+            VK_F6 => self.editor.style(StyleChange::Compact),
+            VK_F7 => self.editor.style(StyleChange::Fold),
+            VK_F10 => self.editor.select_named(),
+            VK_F11 => self.editor.style(StyleChange::Reset),
             VK_L | VK_H | VK_F8 => {
                 if key != VK_L && self.editor.group.len() < 2 {
                     return;
@@ -801,7 +839,7 @@ impl State {
             .clamp(0.8, ((w - 32.) / W).min((h - 160.) / H).max(0.8));
         self.c.offset = (
             w / 2. - (n.x + W / 2.) * self.c.z,
-            h / 2. - (n.y + H / 2.) * self.c.z,
+            h / 2. - (n.y + n.height() / 2.) * self.c.z,
         );
     }
     fn find_next(&mut self) -> bool {
