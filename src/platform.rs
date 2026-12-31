@@ -359,6 +359,19 @@ pub fn run() -> Result<()> {
         }
         let c = Camera::fit(&editor.map, workspace(size, editor.selected));
         let mut renderer = Renderer::new(hwnd)?;
+        if let Some(path) = std::env::args_os().skip(1).find_map(|s| {
+            s.to_str()?
+                .strip_prefix("--benchmark=")
+                .map(std::path::PathBuf::from)
+        }) {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let result = crate::benchmark::run(&mut renderer, size, dpi, &path);
+            drop(renderer);
+            let _ = DestroyWindow(hwnd);
+            drop(_queue);
+            RoUninitialize();
+            return result;
+        }
         renderer.draw(&editor, &c, size, dpi)?;
         STATE.replace(Some(State {
             motion: None,

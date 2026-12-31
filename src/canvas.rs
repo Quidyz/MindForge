@@ -41,6 +41,47 @@ pub struct Camera {
     pub z: f32,
     pub offset: P,
 }
+pub struct Viewport {
+    min: P,
+    max: P,
+}
+impl Viewport {
+    pub fn new(c: &Camera, size: P) -> Self {
+        Self {
+            min: c.world((-2., -2.)),
+            max: c.world((size.0 + 2., size.1 + 2.)),
+        }
+    }
+    pub fn card(&self, n: &Node) -> bool {
+        n.x - 10. <= self.max.0
+            && n.x + W + 10. >= self.min.0
+            && n.y - 10. <= self.max.1
+            && n.y + H + 10. >= self.min.1
+    }
+    // Include both control points: a backwards curve can leave its endpoints' box.
+    pub fn curve(&self, a: P, b: P, dx: f32) -> bool {
+        a.0.min(b.0 - dx) - 2. <= self.max.0
+            && (a.0 + dx).max(b.0) + 2. >= self.min.0
+            && a.1.min(b.1) - 2. <= self.max.1
+            && a.1.max(b.1) + 2. >= self.min.1
+    }
+}
+#[test]
+fn viewport_boundaries() {
+    let c = Camera {
+        offset: (0., 0.),
+        z: 1.,
+    };
+    let v = Viewport::new(&c, (400., 300.));
+    let mut m = demo();
+    m.nodes[0].x = -W - 5.;
+    assert!(v.card(&m.nodes[0]));
+    m.nodes[0].x = -W - 30.;
+    assert!(!v.card(&m.nodes[0]));
+    assert!(v.curve((-300., 10.), (800., 20.), 550.));
+    assert!(v.curve((405., 10.), (402., 20.), 56.));
+    assert!(!v.curve((600., 10.), (700., 20.), 56.));
+}
 impl Camera {
     pub fn world(&self, p: P) -> P {
         (

@@ -124,6 +124,9 @@ impl Layer {
     }
 }
 pub struct Renderer {
+    scratch: Option<ID2D1BitmapRenderTarget>,
+    pub backend: &'static str,
+    pub glass: bool,
     _target: DesktopWindowTarget,
     _graphics: CompositionGraphicsDevice,
     bg: Layer,
@@ -138,10 +141,15 @@ pub struct Renderer {
 impl Renderer {
     pub fn new(hwnd: HWND) -> Result<Self> {
         unsafe {
+            let mut backend = "hardware";
             let dev = if std::env::args().any(|a| a == "--warp") {
+                backend = "warp";
                 device(D3D_DRIVER_TYPE_WARP)?
             } else {
-                device(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| device(D3D_DRIVER_TYPE_WARP))?
+                device(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| {
+                    backend = "warp";
+                    device(D3D_DRIVER_TYPE_WARP)
+                })?
             };
             let c = Compositor::new()?;
             let target = c
@@ -181,6 +189,9 @@ impl Renderer {
                 )?)
             }
             Ok(Self {
+                scratch: None,
+                backend,
+                glass: false,
                 _target: target,
                 _graphics: g,
                 bg,
@@ -204,6 +215,7 @@ impl Renderer {
             let ink = |dark, pale| if light { pale } else { dark };
             let (x, y) = panel(workspace(size, editor.selected));
             if self.last != Some((size, d)) {
+                self.scratch = None;
                 self.bg.paint(size, d, |dc| {
                     let rt: &ID2D1RenderTarget = dc;
                     let stops = rt.CreateGradientStopCollection(
@@ -250,6 +262,7 @@ impl Renderer {
                 && UISettings::new()
                     .and_then(|u| u.AdvancedEffectsEnabled())
                     .unwrap_or(false);
+            self.glass = glass;
             self.graph.paint(size, d, |dc| {
                 let rt: &ID2D1RenderTarget = dc;
                 if !glass {
@@ -257,25 +270,28 @@ impl Renderer {
                     return overlay(rt, editor, size, &self.fonts, light, self.dirty, None);
                 }
                 // Sample this frame's graph for the panel without reading back GPU pixels.
-                let tmp = match rt.CreateCompatibleRenderTarget(
-                    Some(&D2D_SIZE_F {
-                        width: size.0,
-                        height: size.1,
-                    }),
-                    None,
-                    None,
-                    D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
-                ) {
-                    Ok(tmp) => tmp,
-                    Err(e) => {
-                        eprintln!("CreateCompatibleRenderTarget: {e:?}");
-                        scene(rt, editor, c, size, &self.fonts, light)?;
-                        return overlay(rt, editor, size, &self.fonts, light, self.dirty, None);
-                    }
-                };
+                if self.scratch.is_none() {
+                    self.scratch = match rt.CreateCompatibleRenderTarget(
+                        Some(&D2D_SIZE_F {
+                            width: size.0,
+                            height: size.1,
+                        }),
+                        None,
+                        None,
+                        D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
+                    ) {
+                        Ok(tmp) => Some(tmp),
+                        Err(e) => {
+                            eprintln!("CreateCompatibleRenderTarget: {e:?}");
+                            scene(rt, editor, c, size, &self.fonts, light)?;
+                            return overlay(rt, editor, size, &self.fonts, light, self.dirty, None);
+                        }
+                    };
+                }
+                let tmp = self.scratch.as_ref().unwrap();
                 tmp.BeginDraw();
                 tmp.Clear(None);
-                let result = scene(&tmp, editor, c, size, &self.fonts, light);
+                let result = scene(tmp, editor, c, size, &self.fonts, light);
                 tmp.EndDraw(None, None)?;
                 result?;
                 let b = tmp.GetBitmap()?;
@@ -458,10 +474,14 @@ fn scene(
             ..Default::default()
         });
         let factory = rt.GetFactory()?;
+        let view = Viewport::new(c, size);
         let curve = |a: P, z: P, preview: bool| -> Result<()> {
+            let dx = ((z.0 - a.0).abs() * 0.5).max(56.);
+            if !view.curve(a, z, dx) {
+                return Ok(());
+            }
             let path = factory.CreatePathGeometry()?;
             let sink = path.Open()?;
-            let dx = ((z.0 - a.0).abs() * 0.5).max(56.);
             sink.BeginFigure(pt(a), D2D1_FIGURE_BEGIN_HOLLOW);
             sink.AddBezier(&D2D1_BEZIER_SEGMENT {
                 point1: pt((a.0 + dx, a.1)),
@@ -481,13 +501,10 @@ fn scene(
             rt.DrawGeometry(&path, &b, 2.5, None);
             Ok(())
         };
+        let index: std::collections::HashMap<_, _> =
+            m.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+        let endpoint = |a: &Endpoint| index.get(a.node.as_str()).map(|n| port(n, &a.port));
         for e in &m.edges {
-            let endpoint = |a: &Endpoint| {
-                m.nodes
-                    .iter()
-                    .find(|n| n.id == a.node)
-                    .map(|n| port(n, &a.port))
-            };
             let (Some(a), Some(z)) = (endpoint(&e.from), endpoint(&e.to)) else {
                 continue;
             };
@@ -497,6 +514,9 @@ fn scene(
             curve(port(&m.nodes[i], key), p, true)?;
         }
         for (i, n) in m.nodes.iter().enumerate() {
+            if !view.card(n) {
+                continue;
+            }
             let selected = editor.selected == Some(i);
             let (x, y) = (n.x, n.y);
             let card = rounded_rect((x, y), (W, H), 20.);
@@ -603,6 +623,9 @@ fn scene(
             }
         }
         for n in &m.nodes {
+            if !view.card(n) {
+                continue;
+            }
             for &out in n.ports() {
                 let p = pt(port(n, out));
                 for (r, v) in [(8., ink(0x15162b, 0xffffff)), (5., ink(0xa698ff, 0x644acf))] {
