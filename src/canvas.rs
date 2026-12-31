@@ -127,11 +127,51 @@ impl Camera {
 }
 #[derive(Debug, PartialEq)]
 pub enum Hit {
+    Marquee,
+    Mini,
     Edge(usize),
     Panel,
     Port(usize, &'static str),
     Card(usize),
     Background,
+}
+pub const MINI: P = (164., 104.);
+pub fn mini_origin(size: P) -> P {
+    (16., size.1 - if size.0 < 790. { 192. } else { 124. })
+}
+pub fn mini_camera(m: &Map, c: &Camera, size: P) -> Camera {
+    let (mut l, mut t) = c.world((0., 0.));
+    let (mut r, mut b) = c.world(size);
+    for n in &m.nodes {
+        l = l.min(n.x);
+        t = t.min(n.y);
+        r = r.max(n.x + W);
+        b = b.max(n.y + H)
+    }
+    let z = ((MINI.0 - 20.) / (r - l)).min((MINI.1 - 20.) / (b - t));
+    let (x, y) = mini_origin(size);
+    Camera {
+        z,
+        offset: (
+            x + (MINI.0 - (l + r) * z) / 2.,
+            y + (MINI.1 - (t + b) * z) / 2.,
+        ),
+    }
+}
+#[test]
+fn mini_bounds() {
+    let m = demo();
+    let c = Camera {
+        offset: (3200., -2100.),
+        z: 2.,
+    };
+    let size = (900., 600.);
+    let mini = mini_camera(&m, &c, size);
+    let (x, y) = mini_origin(size);
+    for p in [c.world((0., 0.)), c.world(size), (0., 0.), (654., 240.)] {
+        let q = mini.screen(p);
+        assert!(q.0 >= x && q.0 <= x + MINI.0 && q.1 >= y && q.1 <= y + MINI.1);
+    }
 }
 pub fn hit(m: &Map, c: &Camera, size: P, p: P) -> Hit {
     if tool(size, p).is_some() {

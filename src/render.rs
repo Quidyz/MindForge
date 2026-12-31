@@ -519,7 +519,7 @@ fn scene(
             if !view.card(n) {
                 continue;
             }
-            let selected = editor.selected == Some(i);
+            let selected = editor.includes(i);
             let (x, y) = (n.x, n.y);
             let card = rounded_rect((x, y), (W, H), 20.);
             let screen = n.r#type == "screen";
@@ -616,6 +616,8 @@ fn scene(
             let warning = m.missing(n);
             if !warning.is_empty() {
                 text(0, warning, 117., 20., ink(0xffc17b, 0x914b00))
+            } else if selected && !editor.group.is_empty() {
+                text(0, "В группе  ·  Ctrl+C — копировать", 117., 20., accent)
             } else if selected {
                 text(0, "Выбрано  ·  F2 — название", 117., 20., accent)
             } else if n.r#type == "question" || !n.field(6).is_empty() {
@@ -644,6 +646,51 @@ fn scene(
             }
         }
         rt.SetTransform(&transform);
+        let size = workspace(size, editor.selected);
+        if let Some((a, z)) = editor.marquee {
+            let r = rect(
+                (a.0.min(z.0), a.1.min(z.1)),
+                ((a.0 - z.0).abs(), (a.1 - z.1).abs()),
+            );
+            b.SetColor(&color(ink(0xb7a6ff, 0x5638df), 0.18));
+            rt.FillRectangle(&r, &b);
+            b.SetColor(&color(ink(0xb7a6ff, 0x5638df), 1.));
+            rt.DrawRectangle(&r, &b, 1.5, None);
+        }
+        if editor.minimap && !m.nodes.is_empty() {
+            let mini = mini_camera(m, c, size);
+            let origin = mini_origin(size);
+            let bg = rounded_rect(origin, MINI, 14.);
+            b.SetColor(&color(ink(0x1d2037, 0xffffff), 0.96));
+            rt.FillRoundedRectangle(&bg, &b);
+            b.SetColor(&color(ink(0xb7a6ff, 0x5638df), 0.4));
+            rt.DrawRoundedRectangle(&bg, &b, 1., None);
+            let frame = rect(
+                mini.screen(c.world((0., 0.))),
+                (size.0 * mini.z / c.z, size.1 * mini.z / c.z),
+            );
+            b.SetColor(&color(ink(0x94bfff, 0x4863cd), 0.14));
+            rt.FillRectangle(&frame, &b);
+            for (i, n) in m.nodes.iter().enumerate() {
+                b.SetColor(&color(
+                    if editor.includes(i) {
+                        ink(0xffc17b, 0xad4800)
+                    } else {
+                        ink(0xb7a6ff, 0x5638df)
+                    },
+                    0.9,
+                ));
+                rt.FillRectangle(
+                    &rect(
+                        mini.screen((n.x, n.y)),
+                        ((W * mini.z).max(1.), (H * mini.z).max(1.)),
+                    ),
+                    &b,
+                )
+            }
+            b.SetColor(&color(ink(0x94bfff, 0x4863cd), 1.));
+            rt.DrawRectangle(&frame, &b, 1.3, None);
+        }
         Ok(())
     }
 }
@@ -692,6 +739,17 @@ fn overlay(
                 (x - 200., y + 4.),
                 (410., 48.),
             );
+        }
+        if !editor.group.is_empty() || editor.snap {
+            let msg = format!(
+                "Выбрано: {}   ·   Сетка: {} (G)",
+                editor.group.len() + usize::from(editor.selected.is_some()),
+                if editor.snap { "вкл" } else { "выкл" }
+            );
+            let x = (space.0 - 236.) / 2.;
+            surface(&rounded_rect((x, 68.), (236., 32.), 16.), fill);
+            b.SetColor(&color(text, 1.));
+            label(rt, &b, &fonts[2], &msg, (x + 16., 74.), (212., 22.))
         }
         if editor.no_match || editor.edge.is_some() {
             let (x, y) = (space.0 / 2. - 150., space.1 - 122.);

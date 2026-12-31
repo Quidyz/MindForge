@@ -12,6 +12,7 @@ use windows::{
     core::*,
 };
 struct State {
+    clipboard: Option<crate::commands::Clip>,
     motion: Option<(Camera, Camera, std::time::Instant)>,
     query: String,
     doc: files::Document,
@@ -107,8 +108,55 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 true
             }),
 
+            WM_INITMENUPOPUP if GetSubMenu(GetMenu(hwnd), 1).0 as usize == w.0 => {
+                let popup = HMENU(w.0 as *mut _);
+                STATE.with_borrow(|s| {
+                    if let Some(s) = s {
+                        for (id, enabled) in [(205, s.editor.snap), (206, s.editor.minimap)] {
+                            CheckMenuItem(
+                                popup,
+                                id,
+                                if enabled {
+                                    MF_CHECKED.0
+                                } else {
+                                    MF_UNCHECKED.0
+                                },
+                            );
+                        }
+                        for (id, enabled) in [
+                            (201, !s.editor.map.nodes.is_empty()),
+                            (
+                                202,
+                                s.editor.selected.is_some() || !s.editor.group.is_empty(),
+                            ),
+                            (203, s.clipboard.is_some()),
+                            (
+                                204,
+                                s.editor.selected.is_some() || !s.editor.group.is_empty(),
+                            ),
+                        ] {
+                            let _ = EnableMenuItem(
+                                popup,
+                                id,
+                                if enabled { MF_ENABLED } else { MF_GRAYED },
+                            );
+                        }
+                    }
+                });
+                return DefWindowProcW(hwnd, msg, w, l);
+            }
             WM_COMMAND if l.0 == 0 && (files::NEW..=files::CLOSE).contains(&w.0) => {
                 files::command(hwnd, w.0)
+            }
+            WM_COMMAND if l.0 == 0 && (201..=206).contains(&w.0) => {
+                close_field(hwnd, true);
+                update(|s| {
+                    if s.drag.is_some() {
+                        return false;
+                    }
+                    s.canvas_command(EDIT_COMMANDS[w.0 - 201].0);
+                    true
+                })
             }
             WM_CLOSE => files::command(hwnd, files::CLOSE),
             WM_TIMER if w.0 == 1 => files::tick(hwnd),
@@ -167,12 +215,15 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                             s.editor.finish(true)
                         } else {
                             s.editor.edge = None;
+                            s.editor.group.clear();
                             s.editor.selected = None
                         }
                     } else if s.drag.is_some() {
                         return false;
-                    } else if ctrl && key == VK_D.0 {
-                        s.duplicate();
+                    } else if (ctrl && [VK_A, VK_C, VK_V, VK_D].contains(&VIRTUAL_KEY(key)))
+                        || (!ctrl && [VK_G, VK_M].contains(&VIRTUAL_KEY(key)))
+                    {
+                        s.canvas_command(VIRTUAL_KEY(key))
                     } else if key == VK_DELETE.0 {
                         s.editor.delete()
                     } else if ctrl && (key == VK_Z.0 || key == VK_Y.0) {
@@ -200,11 +251,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                         Hit::Background => at = Some(s.c.world(p)),
                         Hit::Card(i) => {
                             s.editor.edge = None;
-                            s.editor.selected = Some(i);
+                            if !s.editor.includes(i) {
+                                s.editor.select([i].into())
+                            }
                             context = Some(true)
                         }
                         Hit::Edge(i) => {
                             s.editor.edge = Some(i);
+                            s.editor.group.clear();
                             s.editor.selected = None;
                             context = Some(false)
                         }
@@ -230,7 +284,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                             && let Hit::Card(i) = s.hit(pointer(l, s.dpi))
                         {
                             s.editor.edge = None;
-                            s.editor.selected = Some(i);
+                            s.editor.select([i].into());
                             rename = true;
                         }
                         rename
@@ -281,6 +335,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     s.editor.edge = None;
                     match a {
                         Hit::Edge(i) => {
+                            s.editor.group.clear();
                             s.editor.selected = None;
                             s.editor.edge = Some(i);
                             return true;
@@ -292,10 +347,29 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                         Hit::Port(_, "in") => return false,
                         Hit::Port(i, key) => s.editor.wire = Some((i, key, s.c.world(p))),
                         Hit::Card(i) => {
-                            s.editor.selected = Some(i);
+                            if w.0 & 0xC != 0 {
+                                s.editor.toggle(i);
+                                return true;
+                            }
+                            if !s.editor.includes(i) {
+                                s.editor.select([i].into())
+                            }
                             s.editor.begin()
                         }
-                        Hit::Background => s.editor.selected = None,
+                        Hit::Background if w.0 & 4 != 0 => {
+                            s.editor.marquee = Some((p, p));
+                            s.drag = Some((Hit::Marquee, p));
+                            capture = true;
+                            return true;
+                        }
+                        Hit::Background => s.editor.select(Default::default()),
+                        Hit::Mini => {
+                            let size = workspace(s.size, s.editor.selected);
+                            let q = mini_camera(&s.editor.map, &s.c, size).world(p);
+                            s.c.offset = (size.0 / 2. - q.0 * s.c.z, size.1 / 2. - q.1 * s.c.z);
+                            return true;
+                        }
+                        Hit::Marquee => return false,
                     }
                     s.drag = Some((a, p));
                     capture = true;
@@ -313,10 +387,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 let (x, y) = (p.0 - last.0, p.1 - last.1);
                 *last = p;
                 match a {
-                    Hit::Card(i) => {
-                        let n = &mut s.editor.map.nodes[*i];
-                        n.x += x / s.c.z;
-                        n.y += y / s.c.z
+                    Hit::Card(_) => s.editor.translate(x / s.c.z, y / s.c.z),
+                    Hit::Marquee => {
+                        if let Some((_, end)) = &mut s.editor.marquee {
+                            *end = p
+                        }
                     }
                     Hit::Port(i, key) => s.editor.wire = Some((*i, key, s.c.world(p))),
                     _ => {
@@ -332,8 +407,22 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     let Some((a, _)) = s.drag.take() else {
                         return false;
                     };
+                    if msg == WM_LBUTTONUP {
+                        if let Some((start, _)) = s.editor.marquee {
+                            s.editor
+                                .box_select(s.c.world(start), s.c.world(pointer(l, s.dpi)))
+                        }
+                        if s.editor.snap
+                            && let Hit::Card(i) = a
+                        {
+                            s.editor.snap_drag(i)
+                        }
+                    }
                     s.editor.finish(msg != WM_LBUTTONUP);
-                    if let Hit::Card(i) = a {
+                    if let Hit::Card(i) = a
+                        && s.editor.group.is_empty()
+                        && msg == WM_LBUTTONUP
+                    {
                         let node = &s.editor.map.nodes[i];
                         let right = s.c.screen((node.x + W, node.y)).0;
                         let limit = s.size.0 - SIDE - 20.;
@@ -442,6 +531,7 @@ pub fn run() -> Result<()> {
             dpi,
             renderer,
             drag: None,
+            clipboard: None,
         }));
         files::title(hwnd);
         if SetTimer(hwnd, 1, 2000, None) == 0 {
@@ -552,6 +642,16 @@ impl State {
         if p.0 >= size.0 && self.editor.selected.is_some() {
             return Hit::Panel;
         }
+        let (x, y) = mini_origin(size);
+        if self.editor.minimap
+            && !self.editor.map.nodes.is_empty()
+            && p.0 >= x
+            && p.0 <= x + MINI.0
+            && p.1 >= y
+            && p.1 <= y + MINI.1
+        {
+            return Hit::Mini;
+        }
         hit(&self.editor.map, &self.c, size, p)
     }
 }
@@ -625,10 +725,49 @@ fn open_field(hwnd: HWND, i: usize) {
     }
 }
 
+const EDIT_COMMANDS: [(VIRTUAL_KEY, &str); 6] = [
+    (VK_A, "Выделить всё\tCtrl+A"),
+    (VK_C, "Копировать\tCtrl+C"),
+    (VK_V, "Вставить\tCtrl+V"),
+    (VK_D, "Дублировать\tCtrl+D"),
+    (VK_G, "Привязка к сетке\tG"),
+    (VK_M, "Мини-карта\tM"),
+];
 const SEARCH: usize = usize::MAX;
 impl State {
+    fn canvas_command(&mut self, key: VIRTUAL_KEY) {
+        match key {
+            VK_A => self
+                .editor
+                .select((0..self.editor.map.nodes.len()).collect()),
+            VK_C => {
+                if let Some(clip) = self.editor.copy() {
+                    self.clipboard = Some(clip)
+                }
+            }
+            VK_V => {
+                if let Some(clip) = &self.clipboard {
+                    let (w, h) = workspace(self.size, self.editor.selected);
+                    self.editor
+                        .paste(clip, Some(self.c.world((w / 2., h / 2.))));
+                    if let Some(i) = self.editor.selected {
+                        self.reveal(i)
+                    } else {
+                        self.c = Camera::fit(&self.editor.map, self.size)
+                    }
+                }
+            }
+            VK_D => self.duplicate(),
+            VK_G => self.editor.snap = !self.editor.snap,
+            VK_M => self.editor.minimap = !self.editor.minimap,
+            _ => {}
+        }
+    }
     fn duplicate(&mut self) {
         self.editor.duplicate();
+        if !self.editor.group.is_empty() {
+            self.c = Camera::fit(&self.editor.map, self.size)
+        }
         if let Some(i) = self.editor.selected {
             self.reveal(i)
         }
@@ -636,7 +775,7 @@ impl State {
     fn reveal(&mut self, i: usize) {
         self.editor.edge = None;
         self.editor.no_match = false;
-        self.editor.selected = Some(i);
+        self.editor.select([i].into());
         let n = &self.editor.map.nodes[i];
         let (w, h) = workspace(self.size, self.editor.selected);
         self.c.z = self
@@ -671,15 +810,22 @@ fn context_menu(hwnd: HWND, l: LPARAM, card: bool) -> Result<()> {
     unsafe {
         let menu = CreatePopupMenu()?;
         let result = (|| -> Result<i32> {
+            let group =
+                STATE.with_borrow(|s| s.as_ref().is_some_and(|s| !s.editor.group.is_empty()));
             if card {
-                AppendMenuW(menu, MF_STRING, 1, w!("Переименовать\tF2"))?;
+                if !group {
+                    AppendMenuW(menu, MF_STRING, 1, w!("Переименовать\tF2"))?;
+                }
+                AppendMenuW(menu, MF_STRING, 4, w!("Копировать\tCtrl+C"))?;
                 AppendMenuW(menu, MF_STRING, 2, w!("Дублировать\tCtrl+D"))?;
             }
             AppendMenuW(
                 menu,
                 MF_STRING,
                 3,
-                if card {
+                if group {
+                    w!("Удалить выбранные\tDel")
+                } else if card {
                     w!("Удалить карточку\tDel")
                 } else {
                     w!("Удалить связь\tDel")
@@ -703,6 +849,10 @@ fn context_menu(hwnd: HWND, l: LPARAM, card: bool) -> Result<()> {
         })();
         DestroyMenu(menu)?;
         match result? {
+            4 => update(|s| {
+                s.canvas_command(VK_C);
+                false
+            }),
             1 => open_field(hwnd, 0),
             2 => update(|s| {
                 s.duplicate();

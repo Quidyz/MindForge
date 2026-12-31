@@ -70,6 +70,14 @@ pub fn menu(hwnd: HWND) -> Result<()> {
             AppendMenuW(file, MF_STRING, id, &HSTRING::from(name))?;
         }
         AppendMenuW(root, MF_POPUP, file.0 as usize, w!("Файл"))?;
+        let edit = CreatePopupMenu()?;
+        for (i, (_, name)) in EDIT_COMMANDS.iter().enumerate() {
+            if i == 4 {
+                AppendMenuW(edit, MF_SEPARATOR, 0, None)?
+            }
+            AppendMenuW(edit, MF_STRING, 201 + i, &HSTRING::from(*name))?;
+        }
+        AppendMenuW(root, MF_POPUP, edit.0 as usize, w!("Холст"))?;
         SetMenu(hwnd, root)?;
         Ok(())
     }
@@ -195,7 +203,10 @@ fn picker(hwnd: HWND, id: usize) -> io::Result<Option<PathBuf>> {
 fn install(m: Map, path: Option<PathBuf>, bytes: Option<Vec<u8>>, recovered: bool) {
     update(|s| {
         s.doc.clear();
-        s.editor = Editor::new(m);
+        let mut next = Editor::new(m);
+        next.snap = s.editor.snap;
+        next.minimap = s.editor.minimap;
+        s.editor = next;
         s.doc = Document::new(&s.editor);
         s.doc.path = path;
         s.doc.disk = bytes;

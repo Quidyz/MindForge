@@ -1,12 +1,20 @@
 use crate::{canvas::*, model::*};
+mod group;
+pub use group::Clip;
+use std::collections::BTreeSet;
 
 #[derive(Clone, PartialEq)]
 struct Snapshot {
+    group: BTreeSet<usize>,
     edge: Option<usize>,
     map: Map,
     selected: Option<usize>,
 }
 pub struct Editor {
+    pub group: BTreeSet<usize>,
+    pub marquee: Option<(P, P)>,
+    pub minimap: bool,
+    pub snap: bool,
     pub no_match: bool,
     pub edge: Option<usize>,
     pub map: Map,
@@ -34,6 +42,10 @@ impl Editor {
     pub fn new(map: Map) -> Self {
         Self {
             map,
+            group: BTreeSet::new(),
+            marquee: None,
+            minimap: true,
+            snap: false,
             selected: None,
             edge: None,
             no_match: false,
@@ -47,12 +59,14 @@ impl Editor {
     }
     fn snapshot(&self) -> Snapshot {
         Snapshot {
+            group: self.group.clone(),
             map: self.map.clone(),
             selected: self.selected,
             edge: self.edge,
         }
     }
     fn restore(&mut self, s: Snapshot) {
+        self.group = s.group;
         self.map = s.map;
         self.edge = s.edge;
         self.selected = s.selected
@@ -61,6 +75,7 @@ impl Editor {
         self.before = Some(self.snapshot())
     }
     pub fn finish(&mut self, cancel: bool) {
+        self.marquee = None;
         self.wire = None;
         if let Some(old) = self.before.take() {
             if cancel {
@@ -93,6 +108,10 @@ impl Editor {
         }
     }
     pub fn delete(&mut self) {
+        if !self.group.is_empty() {
+            self.remove_group();
+            return;
+        }
         if let Some(i) = self.edge {
             self.begin();
             self.map.edges.remove(i);
@@ -114,6 +133,12 @@ impl Editor {
         self.insert(source, p, kind_index, None)
     }
     pub fn duplicate(&mut self) {
+        if !self.group.is_empty()
+            && let Some(c) = self.copy()
+        {
+            self.paste(&c, None);
+            return;
+        }
         let Some(i) = self.selected else { return };
         let n = self.map.nodes[i].clone();
         let Some(kind) = KINDS.iter().position(|k| k.0 == n.r#type) else {
@@ -130,6 +155,7 @@ impl Editor {
     ) {
         self.begin();
         self.edge = None;
+        self.group.clear();
         self.serial += 1;
         while self
             .map
