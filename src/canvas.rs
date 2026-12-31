@@ -2,7 +2,7 @@ use crate::model::*;
 pub type P = (f32, f32);
 pub const W: f32 = 264.;
 pub const H: f32 = 150.;
-pub const PANEL: P = (152., 48.);
+pub const PANEL: P = (406., 52.);
 pub fn panel((w, h): P) -> P {
     ((w - PANEL.0) / 2., h - 72.)
 }
@@ -36,6 +36,7 @@ fn rounded(p: P, o: P, s: P, r: f32) -> bool {
     let y = (p.1 - o.1).clamp(r, s.1 - r);
     (p.0 - o.0 - x).hypot(p.1 - o.1 - y) <= r
 }
+#[derive(Clone, Copy)]
 pub struct Camera {
     pub z: f32,
     pub offset: P,
@@ -75,11 +76,11 @@ impl Camera {
             b = b.max(n.y + H)
         }
         let z = ((w - 112.) / (r - l))
-            .min((h - 176.) / (b - t))
+            .min((h - 204.) / (b - t))
             .clamp(0.2, 3.);
         Self {
             z,
-            offset: ((w - (l + r) * z) / 2., (h - 72. - (t + b) * z) / 2.),
+            offset: ((w - (l + r) * z) / 2., (h - 12. - (t + b) * z) / 2.),
         }
     }
 }
@@ -91,7 +92,7 @@ pub enum Hit {
     Background,
 }
 pub fn hit(m: &Map, c: &Camera, size: P, p: P) -> Hit {
-    if rounded(p, panel(size), PANEL, 24.) {
+    if tool(size, p).is_some() {
         return Hit::Panel;
     }
     let p = c.world(p);
@@ -135,4 +136,94 @@ fn priority() {
     assert_eq!(h((120., 140.)), Hit::Panel);
     assert_eq!(h((0., 75.)), Hit::Port(1, "in"));
     assert_eq!(h((30., 50.)), Hit::Card(1));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tool {
+    Project,
+    Add,
+    Search,
+    Minus,
+    Reset,
+    Plus,
+    Fit,
+    Theme,
+    Undo,
+    Redo,
+    Export,
+}
+pub const DOCK: [(Tool, f32, &str); 7] = [
+    (Tool::Add, 48., "＋"),
+    (Tool::Search, 65., "Поиск"),
+    (Tool::Minus, 36., "−"),
+    (Tool::Reset, 62., ""),
+    (Tool::Plus, 36., "+"),
+    (Tool::Fit, 101., "Вся карта"),
+    (Tool::Theme, 58., "Тема"),
+];
+pub const ACTIONS: [(Tool, f32, &str); 3] = [
+    (Tool::Undo, 42., "↶"),
+    (Tool::Redo, 42., "↷"),
+    (Tool::Export, 90., "Экспорт"),
+];
+pub fn actions(size: P) -> P {
+    (size.0 - 190., 16.)
+}
+pub fn project_width(size: P) -> f32 {
+    (actions(size).0 - 44.).min(232.)
+}
+pub fn tool(size: P, p: P) -> Option<Tool> {
+    let width = project_width(size);
+    if width > 110. && rounded(p, (16., 16.), (width, 40.), 20.) {
+        return Some(Tool::Project);
+    }
+    for (origin, bounds, items) in [
+        (panel(size), PANEL, &DOCK[..]),
+        (actions(size), (174., 40.), &ACTIONS[..]),
+    ] {
+        if rounded(p, origin, bounds, bounds.1 / 2.) {
+            let mut end = origin.0;
+            for &(action, width, _) in items {
+                end += width;
+                if p.0 <= end {
+                    return Some(action);
+                }
+            }
+        }
+    }
+    None
+}
+impl Camera {
+    pub fn transition(self, target: Self, t: f32) -> Self {
+        let u = 1. - (1. - t.clamp(0., 1.)).powi(3);
+        let mix = |a: f32, b: f32| a * (1. - u) + b * u;
+        Self {
+            z: mix(self.z, target.z),
+            offset: (
+                mix(self.offset.0, target.offset.0),
+                mix(self.offset.1, target.offset.1),
+            ),
+        }
+    }
+}
+#[test]
+fn toolbar_dpi() {
+    for scale in [1., 1.5, 2.] {
+        let size = workspace((1100., 700.), Some(0));
+        let (mut x, y) = panel(size);
+        for (id, w, _) in DOCK {
+            let px = ((x + w / 2.) * scale, (y + 26.) * scale);
+            assert_eq!(tool(size, (px.0 / scale, px.1 / scale)), Some(id));
+            x += w
+        }
+        assert_eq!(x - panel(size).0, PANEL.0)
+    }
+}
+#[test]
+fn motion_stops_at_target() {
+    let c = Camera::fit(&demo(), (900., 620.));
+    let mut t = c;
+    t.zoom((120., 120.), 1.5);
+    assert_eq!(c.transition(t, 0.).offset, c.offset);
+    assert_eq!(c.transition(t, 1.1).offset, t.offset);
 }

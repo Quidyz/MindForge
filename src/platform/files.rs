@@ -50,7 +50,7 @@ impl Document {
             eprintln!("Recovery cleanup: {e}")
         }
     }
-    fn changed(&self, s: &State) -> bool {
+    pub(super) fn changed(&self, s: &State) -> bool {
         self.baseline.as_ref() != Some(&s.editor.map)
     }
 }
@@ -344,6 +344,7 @@ pub fn command(hwnd: HWND, id: usize) {
         }
     }
     if unsafe { IsWindow(hwnd) }.as_bool() {
-        title(hwnd)
+        title(hwnd);
+        update(|_| true)
     }
 }

@@ -131,6 +131,8 @@ pub struct Renderer {
     bar: Layer,
     clip: CompositionRoundedRectangleGeometry,
     fonts: Vec<IDWriteTextFormat>,
+    pub light: bool,
+    pub dirty: bool,
     last: Option<(P, f32)>,
 }
 impl Renderer {
@@ -165,6 +167,8 @@ impl Renderer {
                 (17., DWRITE_FONT_WEIGHT_SEMI_BOLD),
                 (14., DWRITE_FONT_WEIGHT_NORMAL),
                 (15., DWRITE_FONT_WEIGHT_SEMI_BOLD),
+                (26., DWRITE_FONT_WEIGHT_SEMI_BOLD),
+                (20., DWRITE_FONT_WEIGHT_SEMI_BOLD),
             ] {
                 fonts.push(factory.CreateTextFormat(
                     w!("Segoe UI"),
@@ -184,22 +188,33 @@ impl Renderer {
                 bar,
                 clip,
                 fonts,
+                light: std::env::args().any(|a| a == "--light"),
+                dirty: false,
                 last: None,
             })
         }
     }
+    pub fn theme(&mut self) {
+        self.light = !self.light;
+        self.last = None;
+    }
     pub fn draw(&mut self, editor: &Editor, c: &Camera, size: P, d: f32) -> Result<()> {
         unsafe {
+            let light = self.light;
+            let ink = |dark, pale| if light { pale } else { dark };
             let (x, y) = panel(workspace(size, editor.selected));
             if self.last != Some((size, d)) {
                 self.bg.paint(size, d, |dc| {
                     let rt: &ID2D1RenderTarget = dc;
                     let stops = rt.CreateGradientStopCollection(
-                        &[(0., 0x192743), (0.52, 0x10121f), (1., 0x281e41)].map(|(position, v)| {
-                            D2D1_GRADIENT_STOP {
-                                position,
-                                color: color(v, 1.),
-                            }
+                        &[
+                            (0., ink(0x192743, 0xe0edff)),
+                            (0.52, ink(0x10121f, 0xf5f6fc)),
+                            (1., ink(0x281e41, 0xebe4ff)),
+                        ]
+                        .map(|(position, v)| D2D1_GRADIENT_STOP {
+                            position,
+                            color: color(v, 1.),
                         }),
                         D2D1_GAMMA_2_2,
                         D2D1_EXTEND_MODE_CLAMP,
@@ -214,11 +229,6 @@ impl Renderer {
                     )?;
                     rt.FillRectangle(&rect((0., 0.), size), &b);
                     Ok(())
-                })?;
-                self.bar.visual.SetOffset(Vector3 {
-                    X: x * d,
-                    Y: y * d,
-                    Z: 0.,
                 })?;
                 self.clip.SetSize(Vector2 {
                     X: PANEL.0 * d,
@@ -243,7 +253,8 @@ impl Renderer {
             self.graph.paint(size, d, |dc| {
                 let rt: &ID2D1RenderTarget = dc;
                 if !glass {
-                    return scene(rt, editor, c, size, &self.fonts);
+                    scene(rt, editor, c, size, &self.fonts, light)?;
+                    return overlay(rt, editor, size, &self.fonts, light, self.dirty, None);
                 }
                 // Sample this frame's graph for the panel without reading back GPU pixels.
                 let tmp = match rt.CreateCompatibleRenderTarget(
@@ -258,21 +269,47 @@ impl Renderer {
                     Ok(tmp) => tmp,
                     Err(e) => {
                         eprintln!("CreateCompatibleRenderTarget: {e:?}");
-                        return scene(rt, editor, c, size, &self.fonts);
+                        scene(rt, editor, c, size, &self.fonts, light)?;
+                        return overlay(rt, editor, size, &self.fonts, light, self.dirty, None);
                     }
                 };
                 tmp.BeginDraw();
                 tmp.Clear(None);
-                let result = scene(&tmp, editor, c, size, &self.fonts);
+                let result = scene(&tmp, editor, c, size, &self.fonts, light);
                 tmp.EndDraw(None, None)?;
                 result?;
                 let b = tmp.GetBitmap()?;
                 rt.DrawBitmap(&b, None, 1., D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+                let backdrop = dc
+                    .CreateEffect(&CLSID_D2D1GaussianBlur)
+                    .and_then(|effect| {
+                        effect.SetInput(0, &b, true);
+                        dc.CreateImageBrush(
+                            &effect.GetOutput()?,
+                            &D2D1_IMAGE_BRUSH_PROPERTIES {
+                                sourceRectangle: rect((0., 0.), size),
+                                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                                interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+                            },
+                            None,
+                        )
+                    })
+                    .inspect_err(|e| eprintln!("Backdrop brush: {e:?}"))
+                    .ok();
                 bitmap = Some(b);
-                Ok(())
+                overlay(
+                    rt,
+                    editor,
+                    size,
+                    &self.fonts,
+                    light,
+                    self.dirty,
+                    backdrop.as_ref(),
+                )
             })?;
             self.bar.paint(PANEL, d, |dc| {
-                let mut alpha = 1.;
+                let mut alpha: f32 = 1.;
                 if let Some(b) = bitmap {
                     let blur = dc.CreateEffect(&CLSID_D2D1GaussianBlur).and_then(|e| {
                         e.SetInput(0, &b, true);
@@ -293,16 +330,60 @@ impl Renderer {
                     }
                 }
                 let rt: &ID2D1RenderTarget = dc;
-                let b = rt.CreateSolidColorBrush(&color(0x393654, alpha), None)?;
+                let b = rt.CreateSolidColorBrush(
+                    &color(ink(0x282941, 0xffffff), alpha.max(0.84)),
+                    None,
+                )?;
                 rt.FillRectangle(&rect((0., 0.), PANEL), &b);
-                b.SetColor(&color(0xc5baff, 1.));
-                rt.DrawRoundedRectangle(&rounded_rect((1., 1.), (150., 46.), 23.), &b, 1., None);
-                for (i, j) in [(1., 1.), (-1., 1.), (1., -1.), (-1., -1.)] {
-                    let p = (31. + i * 8., 24. + j * 8.);
-                    rt.DrawLine(pt(p), pt((p.0 - i * 5., p.1)), &b, 2., None);
-                    rt.DrawLine(pt(p), pt((p.0, p.1 - j * 5.)), &b, 2., None)
+                b.SetColor(&color(ink(0xb9b5ff, 0x7067ab), 0.55));
+                rt.DrawRoundedRectangle(
+                    &rounded_rect((0.7, 0.7), (PANEL.0 - 1.4, PANEL.1 - 1.4), 25.),
+                    &b,
+                    1.,
+                    None,
+                );
+                let mut left = 0.;
+                for (action, width, name) in DOCK {
+                    let percent = format!("{:.0}%", c.z * 100.);
+                    let title = if action == Tool::Reset {
+                        &percent
+                    } else {
+                        name
+                    };
+                    let (pad, font) = match action {
+                        Tool::Add => (16., 1),
+                        Tool::Search => (10., 3),
+                        Tool::Minus | Tool::Plus => (12., 1),
+                        Tool::Reset => (if c.z >= 1. { 12. } else { 16. }, 0),
+                        Tool::Fit => (13., 3),
+                        _ => (5., 2),
+                    };
+                    if action == Tool::Add {
+                        b.SetColor(&color(ink(0xb5a6ff, 0x5943ce), 1.));
+                        rt.FillRoundedRectangle(&rounded_rect((7., 7.), (38., 38.), 19.), &b)
+                    }
+                    if matches!(action, Tool::Minus | Tool::Fit | Tool::Theme) {
+                        b.SetColor(&color(ink(0xc5baff, 0x524989), 0.25));
+                        rt.DrawLine(pt((left, 15.)), pt((left, 37.)), &b, 1., None)
+                    }
+                    b.SetColor(&color(
+                        if action == Tool::Add {
+                            ink(0x19142f, 0xffffff)
+                        } else {
+                            ink(0xf5f3ff, 0x28234a)
+                        },
+                        1.,
+                    ));
+                    label(
+                        rt,
+                        &b,
+                        &self.fonts[font],
+                        title,
+                        (left + pad, if font == 0 { 17. } else { 14. }),
+                        (width - pad, 26.),
+                    );
+                    left += width;
                 }
-                label(rt, &b, &self.fonts[3], "Вся карта", (52., 13.), (98., 25.));
                 Ok(())
             })
         }
@@ -340,12 +421,14 @@ fn scene(
     c: &Camera,
     size: P,
     fonts: &[IDWriteTextFormat],
+    light: bool,
 ) -> Result<()> {
     unsafe {
+        let ink = |dark, pale| if light { pale } else { dark };
         let m = &editor.map;
         let mut transform = Matrix3x2::default();
         rt.GetTransform(&mut transform);
-        let b = rt.CreateSolidColorBrush(&color(0x9ca9db, 0.26), None)?;
+        let b = rt.CreateSolidColorBrush(&color(ink(0x9ca9db, 0x6578ae), 0.26), None)?;
         let mut step = 24. * c.z;
         while step < 12. {
             step *= 2.
@@ -387,7 +470,14 @@ fn scene(
             });
             sink.EndFigure(D2D1_FIGURE_END_OPEN);
             sink.Close()?;
-            b.SetColor(&color(if preview { 0x85e9ff } else { 0xa698ff }, 1.));
+            b.SetColor(&color(
+                if preview {
+                    ink(0x85e9ff, 0x00799d)
+                } else {
+                    ink(0xa698ff, 0x644acf)
+                },
+                1.,
+            ));
             rt.DrawGeometry(&path, &b, 2.5, None);
             Ok(())
         };
@@ -411,13 +501,24 @@ fn scene(
             let (x, y) = (n.x, n.y);
             let card = rounded_rect((x, y), (W, H), 20.);
             let screen = n.r#type == "screen";
-            let accent = if screen { 0x90caff } else { 0xb4a6ff };
-            b.SetColor(&color(0x050611, 0.35));
+            let accent = if screen {
+                ink(0x90caff, 0x165a9e)
+            } else {
+                ink(0xb4a6ff, 0x6045ba)
+            };
+            b.SetColor(&color(0x050611, if light { 0.08 } else { 0.35 }));
             rt.FillRoundedRectangle(&rounded_rect((x, y + 6.), (W, H), 20.), &b);
-            b.SetColor(&color(if screen { 0x202c44 } else { 0x2a2542 }, 1.));
+            b.SetColor(&color(
+                if screen {
+                    ink(0x202c44, 0xf8fcff)
+                } else {
+                    ink(0x2a2542, 0xfffbff)
+                },
+                1.,
+            ));
             rt.FillRoundedRectangle(&card, &b);
             b.SetColor(&if selected {
-                color(0xc5baff, 1.)
+                color(ink(0xc5baff, 0x5030cd), 1.)
             } else {
                 color(accent, 0.5)
             });
@@ -430,10 +531,42 @@ fn scene(
                 .iter()
                 .find(|k| k.0 == n.r#type)
                 .map_or("Узел", |k| k.1);
+            if c.z < 0.65 {
+                let branch = n.r#type == "condition";
+                let warning = !m.missing(n).is_empty();
+                text(
+                    5,
+                    &kind.to_uppercase(),
+                    15.,
+                    30.,
+                    if warning {
+                        ink(0xffc17b, 0x914b00)
+                    } else {
+                        accent
+                    },
+                );
+                b.SetColor(&color(ink(0xf7f7ff, 0x151930), 1.));
+                label(
+                    rt,
+                    &b,
+                    &fonts[4],
+                    &n.title,
+                    (x + 16., y + 49.),
+                    (if branch { 181. } else { 232. }, 92.),
+                );
+                if branch {
+                    for (key, name) in [("yes", "Да"), ("no", "Нет")] {
+                        let (_, py) = port(n, key);
+                        b.SetColor(&color(accent, 1.));
+                        label(rt, &b, &fonts[5], name, (x + 207., py - 14.), (48., 30.))
+                    }
+                }
+                continue;
+            }
             text(0, &kind.to_uppercase(), 14., 18., accent);
             let branch = n.r#type == "condition";
             let width = if branch { 188. } else { 232. };
-            b.SetColor(&color(0xf7f7ff, 1.));
+            b.SetColor(&color(ink(0xf7f7ff, 0x151930), 1.));
             label(
                 rt,
                 &b,
@@ -442,7 +575,7 @@ fn scene(
                 (x + 16., y + 36.),
                 (width, 26.),
             );
-            b.SetColor(&color(0xc3cae0, 1.));
+            b.SetColor(&color(ink(0xc3cae0, 0x424963), 1.));
             label(
                 rt,
                 &b,
@@ -460,11 +593,11 @@ fn scene(
             }
             let warning = m.missing(n);
             if !warning.is_empty() {
-                text(0, warning, 117., 20., 0xffc17b)
+                text(0, warning, 117., 20., ink(0xffc17b, 0x914b00))
             } else if selected {
                 text(0, "Выбрано  ·  F2 — название", 117., 20., accent)
             } else if n.r#type == "question" || !n.field(6).is_empty() {
-                text(0, "Требует уточнения", 117., 20., 0xffc17b)
+                text(0, "Требует уточнения", 117., 20., ink(0xffc17b, 0x914b00))
             } else {
                 text(0, "Готово", 117., 20., accent)
             }
@@ -472,7 +605,7 @@ fn scene(
         for n in &m.nodes {
             for &out in n.ports() {
                 let p = pt(port(n, out));
-                for (r, v) in [(8., 0x15162b), (5., 0xa698ff)] {
+                for (r, v) in [(8., ink(0x15162b, 0xffffff)), (5., ink(0xa698ff, 0x644acf))] {
                     b.SetColor(&color(v, 1.));
                     rt.FillEllipse(
                         &D2D1_ELLIPSE {
@@ -486,28 +619,132 @@ fn scene(
             }
         }
         rt.SetTransform(&transform);
+        Ok(())
+    }
+}
+fn overlay(
+    rt: &ID2D1RenderTarget,
+    editor: &Editor,
+    size: P,
+    fonts: &[IDWriteTextFormat],
+    light: bool,
+    dirty: bool,
+    backdrop: Option<&ID2D1ImageBrush>,
+) -> Result<()> {
+    unsafe {
+        let m = &editor.map;
+        let ink = |dark, pale| if light { pale } else { dark };
+        let b = rt.CreateSolidColorBrush(&color(0, 1.), None)?;
+        let surface = |shape: &D2D1_ROUNDED_RECT, tint| {
+            if let Some(glass) = backdrop {
+                rt.FillRoundedRectangle(shape, glass)
+            }
+            b.SetColor(&color(tint, if backdrop.is_some() { 0.89 } else { 1. }));
+            rt.FillRoundedRectangle(shape, &b)
+        };
+        let space = workspace(size, editor.selected);
+        let (ax, ay) = actions(space);
+        let fill = ink(0x23263e, 0xffffff);
+        let text = ink(0xf5f3ff, 0x20243d);
+        let edge = ink(0xa6a7df, 0x756cb0);
+        let chip = |x: f32, w: f32| {
+            let shape = rounded_rect((x, ay), (w, 40.), 20.);
+            surface(&shape, fill);
+            b.SetColor(&color(edge, 0.42));
+            rt.DrawRoundedRectangle(&shape, &b, 1., None)
+        };
+        chip(ax, 174.);
+        let mut x = ax;
+        for (op, w, title) in ACTIONS {
+            let enabled = op == Tool::Export || editor.available(op == Tool::Redo);
+            b.SetColor(&color(text, if enabled { 1. } else { 0.35 }));
+            if op == Tool::Export {
+                label(rt, &b, &fonts[3], title, (x + 12., ay + 9.), (w - 12., 25.))
+            } else {
+                let sign = if op == Tool::Undo { 1. } else { -1. };
+                let point = |u: f32, v: f32| pt((x + 21. + sign * u, ay + 20. + v));
+                for (u, v) in [(-3., -9.), (-3., 1.)] {
+                    rt.DrawLine(point(-8., -4.), point(u, v), &b, 1.8, None)
+                }
+                rt.DrawLine(point(-8., -4.), point(2., -4.), &b, 1.8, None);
+                let mut last = point(2., -4.);
+                for k in 1..=16 {
+                    let a = std::f32::consts::PI * k as f32 / 16.;
+                    let next = point(2. + 5. * a.sin(), 1. - 5. * a.cos());
+                    rt.DrawLine(last, next, &b, 1.8, None);
+                    last = next
+                }
+                rt.DrawLine(last, point(-4., 6.), &b, 1.8, None);
+            }
+            x += w
+        }
+        let width = project_width(space);
+        if width > 110. {
+            chip(16., width);
+            b.SetColor(&color(
+                if dirty {
+                    ink(0xffc17b, 0x9d5200)
+                } else {
+                    ink(0x89e2c4, 0x08745c)
+                },
+                1.,
+            ));
+            rt.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: pt((36., 36.)),
+                    radiusX: 4.,
+                    radiusY: 4.,
+                },
+                &b,
+            );
+            b.SetColor(&color(text, 1.));
+            label(
+                rt,
+                &b,
+                &fonts[3],
+                &format!("{}{}", if dirty { "* " } else { "" }, m.name),
+                (50., 25.),
+                (width - 68., 22.),
+            );
+        }
+
+        if width > 110. {
+            let x = width - 5.;
+            rt.DrawLine(pt((x - 5., 34.)), pt((x, 39.)), &b, 1.6, None);
+            rt.DrawLine(pt((x, 39.)), pt((x + 5., 34.)), &b, 1.6, None);
+        }
         if let Some(index) = editor.selected {
             let n = &m.nodes[index];
             let left = size.0 - SIDE;
-            b.SetColor(&color(0x191b30, 1.));
-            rt.FillRectangle(&rect((left, 0.), (SIDE, size.1)), &b);
-            b.SetColor(&color(0xf5f3ff, 1.));
+
+            let shape = rounded_rect((left + 4., 10.), (SIDE - 14., (size.1 - 20.).max(1.)), 20.);
+            surface(&shape, ink(0x191b30, 0xf6f7ff));
+            b.SetColor(&color(edge, 0.36));
+            rt.DrawRoundedRectangle(&shape, &b, 1., None);
+            b.SetColor(&color(ink(0xf5f3ff, 0x18182c), 1.));
             label(
                 rt,
                 &b,
                 &fonts[1],
                 "Свойства",
-                (left + 18., 12.),
+                (left + 18., 20.),
                 (240., 26.),
             );
             for (i, (_, name)) in FIELDS.iter().enumerate() {
                 let ((x, y), sz) = field_rect(size, i);
-                b.SetColor(&color(0xb9b5db, 1.));
+                b.SetColor(&color(ink(0xb9b5db, 0x555776), 1.));
                 label(rt, &b, &fonts[0], name, (x, y - 19.), (sz.0, 18.));
-                b.SetColor(&color(0x292d48, 1.));
+                b.SetColor(&color(ink(0x292d48, 0xe7eaf6), 1.));
                 rt.FillRoundedRectangle(&rounded_rect((x, y), sz, 7.), &b);
                 let v = n.field(i);
-                b.SetColor(&color(if v.is_empty() { 0x9b9ebf } else { 0xffffff }, 1.));
+                b.SetColor(&color(
+                    if v.is_empty() {
+                        ink(0x9b9ebf, 0x616381)
+                    } else {
+                        ink(0xffffff, 0x1a1b30)
+                    },
+                    1.,
+                ));
                 label(
                     rt,
                     &b,

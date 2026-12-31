@@ -16,6 +16,14 @@ pub struct Editor {
     pub revision: u64,
 }
 impl Editor {
+    pub fn available(&self, redo: bool) -> bool {
+        if redo {
+            !self.redo.is_empty()
+        } else {
+            !self.undo.is_empty()
+        }
+    }
+
     pub fn clear_history(&mut self) {
         self.undo.clear();
         self.redo.clear();

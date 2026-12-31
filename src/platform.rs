@@ -12,6 +12,8 @@ use windows::{
     core::*,
 };
 struct State {
+    motion: Option<(Camera, Camera, std::time::Instant)>,
+    query: String,
     doc: files::Document,
     editor: Editor,
     c: Camera,
@@ -25,7 +27,10 @@ fn update(f: impl FnOnce(&mut State) -> bool) {
     STATE.with_borrow_mut(|s| {
         if let Some(s) = s
             && f(s)
-            && let Err(e) = s.renderer.draw(&s.editor, &s.c, s.size, s.dpi)
+            && let Err(e) = {
+                s.renderer.dirty = s.doc.changed(s);
+                s.renderer.draw(&s.editor, &s.c, s.size, s.dpi)
+            }
         {
             eprintln!("Renderer::draw: {:?} {}", e.code(), e.message())
         }
@@ -44,7 +49,52 @@ fn pointer(l: LPARAM, d: f32) -> P {
 }
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
+        if matches!(
+            msg,
+            WM_LBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEWHEEL | WM_KEYDOWN | WM_SIZE | WM_COMMAND
+        ) {
+            stop_motion(hwnd);
+        }
         match msg {
+            WM_GETMINMAXINFO => {
+                let m = &mut *(l.0 as *mut MINMAXINFO);
+                let d = GetDpiForWindow(hwnd) as f32 / 96.;
+                m.ptMinTrackSize = POINT {
+                    x: (730. * d) as i32,
+                    y: (470. * d) as i32,
+                };
+            }
+            WM_TIMER if w.0 == 2 => {
+                let mut done = true;
+                update(|s| {
+                    let Some((from, to, start)) = s.motion else {
+                        return false;
+                    };
+                    let t = start.elapsed().as_secs_f32() / 0.22;
+                    s.c = from.transition(to, t);
+                    done = t >= 1.;
+                    true
+                });
+                if done {
+                    stop_motion(hwnd)
+                }
+            }
+            WM_KEYDOWN if w.0 == VK_F3.0 as usize => update(|s| s.find_next()),
+            WM_KEYDOWN if w.0 == VK_TAB.0 as usize => update(|s| {
+                let len = s.editor.map.nodes.len();
+                if len == 0 || s.drag.is_some() {
+                    return false;
+                }
+                let reverse = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                let i = if reverse {
+                    (s.editor.selected.unwrap_or(0) + len - 1) % len
+                } else {
+                    s.editor.selected.map_or(0, |i| (i + 1) % len)
+                };
+                s.reveal(i);
+                true
+            }),
+
             WM_COMMAND if l.0 == 0 && (files::NEW..=files::CLOSE).contains(&w.0) => {
                 files::command(hwnd, w.0)
             }
@@ -78,15 +128,15 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     eprintln!("SetWindowPos: {e:?}")
                 }
             }
-            WM_KEYDOWN if w.0 == VK_HOME.0 as usize => update(|s| {
-                s.c = Camera::fit(&s.editor.map, workspace(s.size, s.editor.selected));
-                true
-            }),
+            WM_KEYDOWN if w.0 == VK_HOME.0 as usize => action(hwnd, Tool::Fit, l),
             WM_MOUSEWHEEL => {
                 let mut o = POINT::default();
                 if ClientToScreen(hwnd, &mut o).as_bool() {
                     update(|s| {
                         let p = pointer(l, 1.);
+                        if (p.0 - o.x as f32) / s.dpi >= workspace(s.size, s.editor.selected).0 {
+                            return false;
+                        }
                         s.c.zoom(
                             ((p.0 - o.x as f32) / s.dpi, (p.1 - o.y as f32) / s.dpi),
                             1.12f32.powf((w.0 >> 16) as i16 as f32 / 120.),
@@ -138,6 +188,17 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             }
             WM_LBUTTONDOWN => {
                 close_field(hwnd, true);
+                let button = STATE.with_borrow(|slot| {
+                    let s = slot.as_ref()?;
+                    if s.drag.is_some() {
+                        return None;
+                    }
+                    tool(workspace(s.size, s.editor.selected), pointer(l, s.dpi))
+                });
+                if let Some(button) = button {
+                    action(hwnd, button, l);
+                    return LRESULT(0);
+                }
                 let field = STATE.with_borrow(|s| {
                     s.as_ref().and_then(|s| {
                         let p = pointer(l, s.dpi);
@@ -300,6 +361,8 @@ pub fn run() -> Result<()> {
         let mut renderer = Renderer::new(hwnd)?;
         renderer.draw(&editor, &c, size, dpi)?;
         STATE.replace(Some(State {
+            motion: None,
+            query: String::new(),
             doc: files::Document::new(&editor),
             editor,
             c,
@@ -320,6 +383,12 @@ pub fn run() -> Result<()> {
                 0 => break,
                 _ => {
                     if msg.message == WM_KEYDOWN && GetKeyState(VK_CONTROL.0 as i32) < 0 {
+                        if msg.wParam.0 == VK_F.0 as usize {
+                            close_field(hwnd, true);
+                            open_field(hwnd, SEARCH);
+                            continue;
+                        }
+                        stop_motion(hwnd);
                         let op = match VIRTUAL_KEY(msg.wParam.0 as u16) {
                             VK_N => files::NEW,
                             VK_O => files::OPEN,
@@ -339,8 +408,13 @@ pub fn run() -> Result<()> {
                     {
                         let (_, i) = FIELD.get().unwrap();
                         close_field(hwnd, msg.wParam.0 != VK_ESCAPE.0 as usize);
-                        if msg.wParam.0 == VK_TAB.0 as usize {
-                            open_field(hwnd, (i + 1) % FIELDS.len())
+                        if msg.wParam.0 == VK_TAB.0 as usize && i != SEARCH {
+                            let delta = if GetKeyState(VK_SHIFT.0 as i32) < 0 {
+                                FIELDS.len() - 1
+                            } else {
+                                1
+                            };
+                            open_field(hwnd, (i + delta) % FIELDS.len())
                         }
                         continue;
                     }
@@ -419,8 +493,15 @@ fn close_field(hwnd: HWND, apply: bool) {
             let _ = SetFocus(hwnd);
             if apply {
                 update(|s| {
-                    s.editor
-                        .edit(i, String::from_utf16_lossy(&buf[..len as usize]));
+                    let value = String::from_utf16_lossy(&buf[..len as usize]);
+                    if i == SEARCH {
+                        s.query = value;
+                        if !s.find_next() && !s.query.is_empty() {
+                            s.editor.selected = None;
+                        }
+                    } else {
+                        s.editor.edit(i, value)
+                    }
                     true
                 })
             }
@@ -433,6 +514,14 @@ fn open_field(hwnd: HWND, i: usize) {
             let s = s.as_ref()?;
             if s.drag.is_some() {
                 return None;
+            }
+            if i == SEARCH {
+                let (x, y) = panel(workspace(s.size, s.editor.selected));
+                return Some((
+                    HSTRING::from(&s.query),
+                    ((x + 14., y + 8.), (PANEL.0 - 28., 36.)),
+                    s.dpi,
+                ));
             }
             Some((
                 HSTRING::from(s.editor.map.nodes[s.editor.selected?].field(i)),
@@ -463,5 +552,112 @@ fn open_field(hwnd: HWND, i: usize) {
             }
             Err(e) => eprintln!("CreateWindowExW EDIT: {e:?}"),
         }
+    }
+}
+
+const SEARCH: usize = usize::MAX;
+impl State {
+    fn reveal(&mut self, i: usize) {
+        self.editor.selected = Some(i);
+        let n = &self.editor.map.nodes[i];
+        let (w, h) = workspace(self.size, self.editor.selected);
+        self.c.z = self
+            .c
+            .z
+            .clamp(0.8, ((w - 32.) / W).min((h - 160.) / H).max(0.8));
+        self.c.offset = (
+            w / 2. - (n.x + W / 2.) * self.c.z,
+            h / 2. - (n.y + H / 2.) * self.c.z,
+        );
+    }
+    fn find_next(&mut self) -> bool {
+        let query = self.query.trim().to_lowercase();
+        if self.drag.is_some() || query.is_empty() {
+            return false;
+        }
+        let len = self.editor.map.nodes.len();
+        let start = self.editor.selected.map_or(0, |i| i + 1);
+        for i in (0..len).map(|k| (k + start) % len) {
+            let n = &self.editor.map.nodes[i];
+            if (0..FIELDS.len()).any(|j| n.field(j).to_lowercase().contains(&query)) {
+                self.reveal(i);
+                return true;
+            }
+        }
+        false
+    }
+}
+fn stop_motion(hwnd: HWND) {
+    if STATE.with_borrow_mut(|s| s.as_mut().is_some_and(|s| s.motion.take().is_some())) {
+        unsafe {
+            let _ = KillTimer(hwnd, 2);
+        }
+    }
+}
+fn action(hwnd: HWND, button: Tool, l: LPARAM) {
+    if STATE.with_borrow(|s| s.as_ref().is_none_or(|s| s.drag.is_some())) {
+        return;
+    }
+    match button {
+        Tool::Project => unsafe {
+            let menu = GetSubMenu(GetMenu(hwnd), 0);
+            let mut at = POINT {
+                x: l.0 as i16 as i32,
+                y: (l.0 >> 16) as i16 as i32,
+            };
+            if ClientToScreen(hwnd, &mut at).as_bool() {
+                let id = TrackPopupMenu(
+                    menu,
+                    TPM_RETURNCMD | TPM_NONOTIFY,
+                    at.x,
+                    at.y,
+                    0,
+                    hwnd,
+                    None,
+                )
+                .0 as usize;
+                if (files::NEW..=files::CLOSE).contains(&id) {
+                    files::command(hwnd, id)
+                }
+            }
+        },
+        Tool::Search => open_field(hwnd, SEARCH),
+        Tool::Export => files::command(hwnd, files::EXPORT),
+        Tool::Add => {
+            let p = STATE.with_borrow(|s| {
+                let s = s.as_ref().unwrap();
+                let (w, h) = workspace(s.size, s.editor.selected);
+                s.c.world((w / 2. - W * s.c.z / 2., h / 2.))
+            });
+            choose(hwnd, l, None, p)
+        }
+        _ => update(|s| {
+            let size = workspace(s.size, s.editor.selected);
+            let center = (size.0 / 2., size.1 / 2.);
+            match button {
+                Tool::Theme => s.renderer.theme(),
+                Tool::Undo | Tool::Redo => s.editor.history(button == Tool::Redo),
+                _ => {
+                    let mut target = s.c;
+                    match button {
+                        Tool::Fit => target = Camera::fit(&s.editor.map, size),
+                        Tool::Reset => target.zoom(center, 1. / target.z),
+                        Tool::Plus => target.zoom(center, 1.25),
+                        Tool::Minus => target.zoom(center, 0.8),
+                        _ => return false,
+                    }
+                    let animated = windows::UI::ViewManagement::UISettings::new()
+                        .and_then(|u| u.AnimationsEnabled())
+                        .unwrap_or(false)
+                        && !std::env::args().any(|a| a == "--no-motion");
+                    if animated && unsafe { SetTimer(hwnd, 2, 16, None) } != 0 {
+                        s.motion = Some((s.c, target, std::time::Instant::now()));
+                        return false;
+                    }
+                    s.c = target;
+                }
+            }
+            true
+        }),
     }
 }
