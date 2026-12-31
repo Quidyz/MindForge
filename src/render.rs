@@ -475,18 +475,28 @@ fn scene(
         });
         let factory = rt.GetFactory()?;
         let view = Viewport::new(c, size);
+        let router = Router::new(m);
         let curve = |a: P, z: P, preview: bool, selected: bool| -> Result<()> {
-            let dx = handle(a, z);
-            if !view.curve(a, z, dx) {
+            if !preview && !view.spans_x(a, z) {
+                return Ok(());
+            }
+            let route = if preview {
+                Route::Direct(a, z)
+            } else {
+                router.path(a, z)
+            };
+            if !route.visible(&view) {
                 return Ok(());
             }
             let path = factory.CreatePathGeometry()?;
             let sink = path.Open()?;
             sink.BeginFigure(pt(a), D2D1_FIGURE_BEGIN_HOLLOW);
-            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                point1: pt((a.0 + dx, a.1)),
-                point2: pt((z.0 - dx, z.1)),
-                point3: pt(z),
+            route.segments(|[_, u, v, end]| {
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: pt(u),
+                    point2: pt(v),
+                    point3: pt(end),
+                })
             });
             sink.EndFigure(D2D1_FIGURE_END_OPEN);
             sink.Close()?;

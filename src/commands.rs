@@ -1,4 +1,6 @@
+mod layout;
 use crate::{canvas::*, model::*};
+pub use layout::Layout;
 mod group;
 pub use group::Clip;
 use std::collections::BTreeSet;

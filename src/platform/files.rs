@@ -72,7 +72,7 @@ pub fn menu(hwnd: HWND) -> Result<()> {
         AppendMenuW(root, MF_POPUP, file.0 as usize, w!("Файл"))?;
         let edit = CreatePopupMenu()?;
         for (i, (_, name)) in EDIT_COMMANDS.iter().enumerate() {
-            if i == 4 {
+            if i == 4 || i == 6 {
                 AppendMenuW(edit, MF_SEPARATOR, 0, None)?
             }
             AppendMenuW(edit, MF_STRING, 201 + i, &HSTRING::from(*name))?;

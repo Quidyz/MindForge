@@ -1,4 +1,4 @@
-use crate::commands::Editor;
+use crate::commands::{Editor, Layout};
 mod files;
 use crate::{canvas::*, model::*, render::Renderer};
 use std::cell::RefCell;
@@ -125,6 +125,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                         }
                         for (id, enabled) in [
                             (201, !s.editor.map.nodes.is_empty()),
+                            (207, s.editor.map.nodes.len() > 1),
+                            (208, s.editor.group.len() > 1),
+                            (209, s.editor.group.len() > 1),
                             (
                                 202,
                                 s.editor.selected.is_some() || !s.editor.group.is_empty(),
@@ -148,7 +151,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             WM_COMMAND if l.0 == 0 && (files::NEW..=files::CLOSE).contains(&w.0) => {
                 files::command(hwnd, w.0)
             }
-            WM_COMMAND if l.0 == 0 && (201..=206).contains(&w.0) => {
+            WM_COMMAND if l.0 == 0 && (201..201 + EDIT_COMMANDS.len()).contains(&w.0) => {
                 close_field(hwnd, true);
                 update(|s| {
                     if s.drag.is_some() {
@@ -221,7 +224,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     } else if s.drag.is_some() {
                         return false;
                     } else if (ctrl && [VK_A, VK_C, VK_V, VK_D].contains(&VIRTUAL_KEY(key)))
-                        || (!ctrl && [VK_G, VK_M].contains(&VIRTUAL_KEY(key)))
+                        || (!ctrl && [VK_G, VK_M, VK_L, VK_H, VK_F8].contains(&VIRTUAL_KEY(key)))
                     {
                         s.canvas_command(VIRTUAL_KEY(key))
                     } else if key == VK_DELETE.0 {
@@ -725,13 +728,16 @@ fn open_field(hwnd: HWND, i: usize) {
     }
 }
 
-const EDIT_COMMANDS: [(VIRTUAL_KEY, &str); 6] = [
+const EDIT_COMMANDS: [(VIRTUAL_KEY, &str); 9] = [
     (VK_A, "Выделить всё\tCtrl+A"),
     (VK_C, "Копировать\tCtrl+C"),
     (VK_V, "Вставить\tCtrl+V"),
     (VK_D, "Дублировать\tCtrl+D"),
     (VK_G, "Привязка к сетке\tG"),
     (VK_M, "Мини-карта\tM"),
+    (VK_L, "Авторасстановка всей карты\tL"),
+    (VK_H, "Выстроить выделенные в ряд\tH"),
+    (VK_F8, "Выстроить выделенные в столбец\tF8"),
 ];
 const SEARCH: usize = usize::MAX;
 impl State {
@@ -758,6 +764,17 @@ impl State {
                 }
             }
             VK_D => self.duplicate(),
+            VK_L | VK_H | VK_F8 => {
+                if key != VK_L && self.editor.group.len() < 2 {
+                    return;
+                }
+                self.editor.arrange(match key {
+                    VK_H => Layout::Row,
+                    VK_F8 => Layout::Column,
+                    _ => Layout::Graph,
+                });
+                self.c = Camera::fit(&self.editor.map, workspace(self.size, self.editor.selected))
+            }
             VK_G => self.editor.snap = !self.editor.snap,
             VK_M => self.editor.minimap = !self.editor.minimap,
             _ => {}

@@ -1,4 +1,6 @@
+mod route;
 use crate::model::*;
+pub use route::{Route, Router};
 pub type P = (f32, f32);
 pub const W: f32 = 264.;
 pub const H: f32 = 150.;
@@ -46,6 +48,9 @@ pub struct Viewport {
     max: P,
 }
 impl Viewport {
+    pub fn spans_x(&self, a: P, b: P) -> bool {
+        a.0.min(b.0) - 34. <= self.max.0 && a.0.max(b.0) + 34. >= self.min.0
+    }
     pub fn new(c: &Camera, size: P) -> Self {
         Self {
             min: c.world((-2., -2.)),
@@ -193,18 +198,20 @@ pub fn hit(m: &Map, c: &Camera, size: P, p: P) -> Hit {
     }
     let index: std::collections::HashMap<_, _> = m.nodes.iter().map(|n| (&n.id, n)).collect();
     let endpoint = |e: &Endpoint| index.get(&e.node).map(|n| port(n, &e.port));
+    let router = Router::new(m);
     for (i, e) in m.edges.iter().enumerate().rev() {
-        if let (Some(a), Some(b)) = (endpoint(&e.from), endpoint(&e.to)) {
-            let dx = handle(a, b);
-            if near_curve(p, [a, (a.0 + dx, a.1), (b.0 - dx, b.1), b], 6. / c.z, 0) {
-                return Hit::Edge(i);
-            }
+        if let (Some(a), Some(b)) = (endpoint(&e.from), endpoint(&e.to))
+            && p.0 >= a.0.min(b.0) - 30. - 6. / c.z
+            && p.0 <= a.0.max(b.0) + 30. + 6. / c.z
+            && router.path(a, b).near(p, 6. / c.z)
+        {
+            return Hit::Edge(i);
         }
     }
     Hit::Background
 }
 pub fn handle(a: P, b: P) -> f32 {
-    ((b.0 - a.0).abs() * 0.5).max(56.)
+    if b.0 > a.0 { (b.0 - a.0) * 0.5 } else { 56. }
 }
 // Subdivide only spans whose control hull can contain the pointer.
 fn near_curve(p: P, points: [P; 4], r: f32, depth: u8) -> bool {
