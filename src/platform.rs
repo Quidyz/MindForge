@@ -11,6 +11,21 @@ use windows::{
     },
     core::*,
 };
+thread_local! {static MENUS:std::cell::Cell<HMENU>=const{std::cell::Cell::new(HMENU(std::ptr::null_mut()))};}
+fn caption(hwnd: HWND, light: bool) {
+    use windows::Win32::Graphics::Dwm::*;
+    unsafe {
+        let dark = BOOL::from(!light);
+        let rgb: u32 = if light { 0xfbf9f9 } else { 0x191413 };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark as *const BOOL).cast(),
+            4,
+        );
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, (&rgb as *const u32).cast(), 4);
+    }
+}
 struct State {
     clipboard: Option<crate::commands::Clip>,
     motion: Option<(Camera, Camera, std::time::Instant)>,
@@ -108,7 +123,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 true
             }),
 
-            WM_INITMENUPOPUP if GetSubMenu(GetMenu(hwnd), 1).0 as usize == w.0 => {
+            WM_INITMENUPOPUP if GetSubMenu(MENUS.get(), 1).0 as usize == w.0 => {
                 let popup = HMENU(w.0 as *mut _);
                 STATE.with_borrow(|s| {
                     if let Some(s) = s {
@@ -177,7 +192,20 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             }
             WM_CLOSE => files::command(hwnd, files::CLOSE),
             WM_TIMER if w.0 == 1 => files::tick(hwnd),
-            WM_DESTROY => PostQuitMessage(0),
+            WM_CTLCOLOREDIT => {
+                let light =
+                    STATE.with_borrow(|slot| slot.as_ref().is_some_and(|s| s.renderer.light));
+                let dc = HDC(w.0 as *mut _);
+                let bg = COLORREF(if light { 0x00f6eae7 } else { 0x003e3838 });
+                SetTextColor(dc, COLORREF(if light { 0x002a2020 } else { 0x00fafafa }));
+                SetBkColor(dc, bg);
+                SetDCBrushColor(dc, bg);
+                return LRESULT(GetStockObject(DC_BRUSH).0 as isize);
+            }
+            WM_DESTROY => {
+                let _ = DestroyMenu(MENUS.take());
+                PostQuitMessage(0)
+            }
             WM_SIZE | WM_SETTINGCHANGE | WM_DISPLAYCHANGE => {
                 close_field(hwnd, true);
                 if let Ok((size, d)) = metrics(hwnd)
@@ -211,6 +239,18 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 if ClientToScreen(hwnd, &mut o).as_bool() {
                     update(|s| {
                         let p = pointer(l, 1.);
+                        if (p.0 - o.x as f32) / s.dpi
+                            < rail(workspace(s.size, s.editor.inspector()).0)
+                        {
+                            let max = s.editor.map.nodes.len().saturating_sub(rows(s.size.1));
+                            s.editor.scroll = s
+                                .editor
+                                .scroll
+                                .min(max)
+                                .saturating_add_signed(-((w.0 >> 16) as i16 as isize).signum() * 3)
+                                .min(max);
+                            return true;
+                        }
                         if (p.0 - o.x as f32) / s.dpi >= workspace(s.size, s.editor.inspector()).0 {
                             return false;
                         }
@@ -399,11 +439,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                             s.editor.edge = Some(i);
                             return true;
                         }
-                        Hit::Panel => {
-                            s.c =
-                                Camera::fit(&s.editor.map, workspace(s.size, s.editor.inspector()));
-                            return true;
-                        }
+                        Hit::Panel => return false,
                         Hit::Port(_, "in") => return false,
                         Hit::Port(i, key) => s.editor.wire = Some((i, key, s.c.world(p))),
                         Hit::Card(i) => {
@@ -426,7 +462,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                         Hit::Mini => {
                             let size = workspace(s.size, s.editor.inspector());
                             let q = mini_camera(&s.editor.map, &s.c, size).world(p);
-                            s.c.offset = (size.0 / 2. - q.0 * s.c.z, size.1 / 2. - q.1 * s.c.z);
+                            s.c.offset =
+                                (center_x(size.0) - q.0 * s.c.z, size.1 / 2. - q.1 * s.c.z);
                             return true;
                         }
                         Hit::Marquee => return false,
@@ -440,6 +477,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 }
             }
             WM_MOUSEMOVE => update(|s| {
+                if s.drag.is_none() {
+                    let next = tool(workspace(s.size, s.editor.inspector()), pointer(l, s.dpi));
+                    let changed = s.editor.hover != next;
+                    s.editor.hover = next;
+                    return changed;
+                }
                 let Some((a, last)) = &mut s.drag else {
                     return false;
                 };
@@ -554,7 +597,7 @@ pub fn run() -> Result<()> {
             class.hInstance,
             None,
         )?;
-        files::menu(hwnd)?;
+        MENUS.set(files::menu()?);
         let (size, dpi) = metrics(hwnd)?;
         let stress = std::env::args().any(|a| a == "--stress");
         let sample = std::env::args().any(|a| a == "--sample");
@@ -568,6 +611,7 @@ pub fn run() -> Result<()> {
         }
         let c = Camera::fit(&editor.map, workspace(size, editor.inspector()));
         let mut renderer = Renderer::new(hwnd)?;
+        caption(hwnd, renderer.light);
         if let Some(path) = std::env::args_os().skip(1).find_map(|s| {
             s.to_str()?
                 .strip_prefix("--benchmark=")
@@ -714,6 +758,9 @@ impl State {
         {
             return Hit::Mini;
         }
+        if p.0 < rail(size.0) {
+            return Hit::Panel;
+        }
         hit(&self.editor.map, &self.c, size, p)
     }
 }
@@ -765,7 +812,9 @@ fn open_field(hwnd: HWND, i: usize) {
                     } else {
                         &s.query
                     }),
-                    if i == GROUP_NAME && s.editor.styling {
+                    if i == SEARCH && rail(workspace(s.size, s.editor.inspector()).0) > 0. {
+                        ((18., 66.), (172., 24.))
+                    } else if i == GROUP_NAME && s.editor.styling {
                         style_rect(s.size, 12)
                     } else {
                         ((x + 14., y + 8.), (PANEL.0 - 28., 36.))
@@ -782,7 +831,7 @@ fn open_field(hwnd: HWND, i: usize) {
             return;
         };
         match CreateWindowExW(
-            WS_EX_CLIENTEDGE,
+            WINDOW_EX_STYLE::default(),
             w!("EDIT"),
             &value,
             WS_CHILD
@@ -803,6 +852,12 @@ fn open_field(hwnd: HWND, i: usize) {
         ) {
             Ok(child) => {
                 FIELD.set(Some((child, i)));
+                SendMessageW(
+                    child,
+                    WM_SETFONT,
+                    WPARAM(GetStockObject(DEFAULT_GUI_FONT).0 as usize),
+                    LPARAM(1),
+                );
                 let _ = SetFocus(child);
                 SendMessageW(child, 0x00B1, WPARAM(0), LPARAM(-1));
             }
@@ -847,7 +902,7 @@ impl State {
                 if let Some(clip) = &self.clipboard {
                     let (w, h) = workspace(self.size, self.editor.inspector());
                     self.editor
-                        .paste(clip, Some(self.c.world((w / 2., h / 2.))));
+                        .paste(clip, Some(self.c.world((center_x(w), h / 2.))));
                     if let Some(i) = self.editor.selected {
                         self.reveal(i)
                     } else {
@@ -904,7 +959,7 @@ impl State {
             .z
             .clamp(0.8, ((w - 32.) / W).min((h - 160.) / H).max(0.8));
         self.c.offset = (
-            w / 2. - (n.x + W / 2.) * self.c.z,
+            center_x(w) - (n.x + W / 2.) * self.c.z,
             h / 2. - (n.y + n.height() / 2.) * self.c.z,
         );
     }
@@ -1000,24 +1055,29 @@ fn action(hwnd: HWND, button: Tool, l: LPARAM) {
         return;
     }
     match button {
-        Tool::Project => unsafe {
-            let menu = GetSubMenu(GetMenu(hwnd), 0);
+        Tool::Node(row) => update(|s| {
+            let i = s
+                .editor
+                .scroll
+                .min(s.editor.map.nodes.len().saturating_sub(rows(s.size.1)))
+                + row;
+            if i >= s.editor.map.nodes.len() {
+                return false;
+            }
+            s.reveal(i);
+            true
+        }),
+        Tool::Project | Tool::Canvas => unsafe {
+            let menu = GetSubMenu(MENUS.get(), i32::from(button == Tool::Canvas));
             let mut at = POINT {
                 x: l.0 as i16 as i32,
                 y: (l.0 >> 16) as i16 as i32,
             };
             if ClientToScreen(hwnd, &mut at).as_bool() {
-                let id = TrackPopupMenu(
-                    menu,
-                    TPM_RETURNCMD | TPM_NONOTIFY,
-                    at.x,
-                    at.y,
-                    0,
-                    hwnd,
-                    None,
-                )
-                .0 as usize;
-                if (files::NEW..=files::CLOSE).contains(&id) {
+                let id = TrackPopupMenu(menu, TPM_RETURNCMD, at.x, at.y, 0, hwnd, None).0 as usize;
+                if id >= 201 {
+                    SendMessageW(hwnd, WM_COMMAND, WPARAM(id), LPARAM(0));
+                } else if (files::NEW..=files::CLOSE).contains(&id) {
                     files::command(hwnd, id)
                 }
             }
@@ -1028,15 +1088,18 @@ fn action(hwnd: HWND, button: Tool, l: LPARAM) {
             let p = STATE.with_borrow(|s| {
                 let s = s.as_ref().unwrap();
                 let (w, h) = workspace(s.size, s.editor.inspector());
-                s.c.world((w / 2. - W * s.c.z / 2., h / 2.))
+                s.c.world((center_x(w) - W * s.c.z / 2., h / 2.))
             });
             choose(hwnd, l, None, p)
         }
         _ => update(|s| {
             let size = workspace(s.size, s.editor.inspector());
-            let center = (size.0 / 2., size.1 / 2.);
+            let center = (center_x(size.0), size.1 / 2.);
             match button {
-                Tool::Theme => s.renderer.theme(),
+                Tool::Theme => {
+                    s.renderer.theme();
+                    caption(hwnd, s.renderer.light)
+                }
                 Tool::Undo | Tool::Redo => s.editor.history(button == Tool::Redo),
                 _ => {
                     let mut target = s.c;

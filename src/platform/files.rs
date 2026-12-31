@@ -54,7 +54,7 @@ impl Document {
         self.baseline.as_ref() != Some(&s.editor.map)
     }
 }
-pub fn menu(hwnd: HWND) -> Result<()> {
+pub fn menu() -> Result<HMENU> {
     unsafe {
         let root = CreateMenu()?;
         let file = CreatePopupMenu()?;
@@ -78,8 +78,7 @@ pub fn menu(hwnd: HWND) -> Result<()> {
             AppendMenuW(edit, MF_STRING, 201 + i, &HSTRING::from(*name))?;
         }
         AppendMenuW(root, MF_POPUP, edit.0 as usize, w!("Холст"))?;
-        SetMenu(hwnd, root)?;
-        Ok(())
+        Ok(root)
     }
 }
 pub fn title(hwnd: HWND) {

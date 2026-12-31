@@ -220,9 +220,9 @@ impl Renderer {
                     let rt: &ID2D1RenderTarget = dc;
                     let stops = rt.CreateGradientStopCollection(
                         &[
-                            (0., ink(0x192743, 0xe0edff)),
-                            (0.52, ink(0x10121f, 0xf5f6fc)),
-                            (1., ink(0x281e41, 0xebe4ff)),
+                            (0., ink(0x17171f, 0xe0edff)),
+                            (0.52, ink(0x14141c, 0xf5f6fc)),
+                            (1., ink(0x1b1924, 0xebe4ff)),
                         ]
                         .map(|(position, v)| D2D1_GRADIENT_STOP {
                             position,
@@ -347,11 +347,11 @@ impl Renderer {
                 }
                 let rt: &ID2D1RenderTarget = dc;
                 let b = rt.CreateSolidColorBrush(
-                    &color(ink(0x282941, 0xffffff), alpha.max(0.84)),
+                    &color(ink(0x262630, 0xffffff), alpha.max(0.84)),
                     None,
                 )?;
                 rt.FillRectangle(&rect((0., 0.), PANEL), &b);
-                b.SetColor(&color(ink(0xb9b5ff, 0x7067ab), 0.55));
+                b.SetColor(&color(ink(0x666574, 0x7067ab), 0.55));
                 rt.DrawRoundedRectangle(
                     &rounded_rect((0.7, 0.7), (PANEL.0 - 1.4, PANEL.1 - 1.4), 25.),
                     &b,
@@ -360,6 +360,13 @@ impl Renderer {
                 );
                 let mut left = 0.;
                 for (action, width, name) in DOCK {
+                    if editor.hover == Some(action) && action != Tool::Add {
+                        b.SetColor(&color(ink(0xffffff, 0x6655aa), 0.1));
+                        rt.FillRoundedRectangle(
+                            &rounded_rect((left + 2., 7.), (width - 4., 38.), 14.),
+                            &b,
+                        );
+                    }
                     let percent = format!("{:.0}%", c.z * 100.);
                     let title = if action == Tool::Reset {
                         &percent
@@ -375,7 +382,7 @@ impl Renderer {
                         _ => (5., 2),
                     };
                     if action == Tool::Add {
-                        b.SetColor(&color(ink(0xb5a6ff, 0x5943ce), 1.));
+                        b.SetColor(&color(ink(0xa68aff, 0x5943ce), 1.));
                         rt.FillRoundedRectangle(&rounded_rect((7., 7.), (38., 38.), 19.), &b)
                     }
                     if matches!(action, Tool::Minus | Tool::Fit | Tool::Theme) {
@@ -444,7 +451,7 @@ fn scene(
         let m = &editor.map;
         let mut transform = Matrix3x2::default();
         rt.GetTransform(&mut transform);
-        let b = rt.CreateSolidColorBrush(&color(ink(0x9ca9db, 0x6578ae), 0.26), None)?;
+        let b = rt.CreateSolidColorBrush(&color(ink(0x9ca9db, 0x6578ae), 0.16), None)?;
         let mut step = 24. * c.z;
         while step < 12. {
             step *= 2.
@@ -523,7 +530,7 @@ fn scene(
                 } else if preview {
                     ink(0x85e9ff, 0x00799d)
                 } else {
-                    ink(0xa698ff, 0x644acf)
+                    ink(0xa68aff, 0x644acf)
                 },
                 1.,
             ));
@@ -548,7 +555,7 @@ fn scene(
             }
             let selected = editor.includes(i);
             let (x, y) = (n.x, n.y);
-            let card = rounded_rect((x, y), (W, n.height()), 20.);
+            let card = rounded_rect((x, y), (W, n.height()), 15.);
             let screen = n.r#type == "screen";
             let accent = match n.appearance.tint {
                 Tint::Mint => ink(0x71e5bf, 0x006948),
@@ -557,19 +564,19 @@ fn scene(
                 Tint::Blue => ink(0x79ceff, 0x005a99),
                 Tint::Auto => {
                     if screen {
-                        ink(0x90caff, 0x165a9e)
+                        ink(0xc6baff, 0x165a9e)
                     } else {
-                        ink(0xb4a6ff, 0x6045ba)
+                        ink(0xac95ff, 0x6045ba)
                     }
                 }
             };
             b.SetColor(&color(0x050611, if light { 0.08 } else { 0.35 }));
-            rt.FillRoundedRectangle(&rounded_rect((x, y + 6.), (W, n.height()), 20.), &b);
+            rt.FillRoundedRectangle(&rounded_rect((x, y + 3.), (W, n.height()), 15.), &b);
             b.SetColor(&color(
                 if screen {
-                    ink(0x202c44, 0xf8fcff)
+                    ink(0x262630, 0xf8fcff)
                 } else {
-                    ink(0x2a2542, 0xfffbff)
+                    ink(0x292834, 0xfffbff)
                 },
                 1.,
             ));
@@ -577,9 +584,9 @@ fn scene(
             b.SetColor(&if selected {
                 color(ink(0xc5baff, 0x5030cd), 1.)
             } else {
-                color(accent, 0.5)
+                color(accent, 0.24)
             });
-            rt.DrawRoundedRectangle(&card, &b, if selected { 3. } else { 1. }, None);
+            rt.DrawRoundedRectangle(&card, &b, if selected { 2. } else { 1. }, None);
             let text = |i: usize, s: &str, dy: f32, h: f32, v: u32| {
                 b.SetColor(&color(v, 1.));
                 label(rt, &b, &fonts[i], s, (x + 16., y + dy), (232., h))
@@ -608,7 +615,7 @@ fn scene(
                 b.SetColor(&color(ink(0xf7f7ff, 0x151930), 1.));
                 label(rt, &b, &fonts[1], &n.title, (x + 16., y + 35.), (w, 28.));
                 if !n.appearance.folded {
-                    b.SetColor(&color(ink(0xc3cae0, 0x424963), 1.));
+                    b.SetColor(&color(ink(0xbcbcc8, 0x424963), 1.));
                     label(
                         rt,
                         &b,
@@ -677,7 +684,7 @@ fn scene(
                 (x + 16., y + 36.),
                 (width, 26.),
             );
-            b.SetColor(&color(ink(0xc3cae0, 0x424963), 1.));
+            b.SetColor(&color(ink(0xbcbcc8, 0x424963), 1.));
             label(
                 rt,
                 &b,
@@ -712,7 +719,7 @@ fn scene(
             }
             for &out in n.ports() {
                 let p = pt(port(n, out));
-                for (r, v) in [(8., ink(0x15162b, 0xffffff)), (5., ink(0xa698ff, 0x644acf))] {
+                for (r, v) in [(8., ink(0x15162b, 0xffffff)), (5., ink(0xa68aff, 0x644acf))] {
                     b.SetColor(&color(v, 1.));
                     rt.FillEllipse(
                         &D2D1_ELLIPSE {
@@ -737,19 +744,111 @@ fn scene(
             b.SetColor(&color(ink(0xb7a6ff, 0x5638df), 1.));
             rt.DrawRectangle(&r, &b, 1.5, None);
         }
+        if rail(size.0) > 0. {
+            let fg = ink(0xf6f5fb, 0x20202a);
+            let sub = ink(0xaaa9b6, 0x636272);
+            let accent = ink(0xad91ff, 0x6142cc);
+            let paint = |v| b.SetColor(&color(v, 1.));
+            paint(ink(0x121219, 0xfafafe));
+            rt.FillRectangle(&rect((0., 0.), (208., size.1)), &b);
+            paint(ink(0x2d2c37, 0xdddce7));
+            rt.FillRectangle(&rect((207., 0.), (1., size.1)), &b);
+            for i in 0..4 {
+                paint(if i == 1 || i == 2 {
+                    ink(0xd6cbff, 0x9476ed)
+                } else {
+                    accent
+                });
+                rt.FillRoundedRectangle(
+                    &rounded_rect(
+                        (20. + (i % 2) as f32 * 11., 21. + (i / 2) as f32 * 11.),
+                        (9.5, 9.5),
+                        3.5,
+                    ),
+                    &b,
+                );
+            }
+            paint(fg);
+            label(rt, &b, &fonts[1], "MindForge", (51., 18.), (148., 30.));
+            let row = |op, y, title: &str, icon: &str, on: bool| {
+                let shape = rounded_rect((12., y), (184., 34.), 11.);
+                if editor.hover == Some(op) || op == Tool::Search || on {
+                    paint(if editor.hover == Some(op) {
+                        ink(0x34343f, 0xe5e1f8)
+                    } else {
+                        ink(0x23232c, 0xeeeef6)
+                    });
+                    rt.FillRoundedRectangle(&shape, &b);
+                }
+                if on {
+                    paint(accent);
+                    rt.DrawRoundedRectangle(&shape, &b, 1.8, None);
+                }
+                paint(if on { accent } else { sub });
+                if op == Tool::Search {
+                    rt.DrawEllipse(
+                        &D2D1_ELLIPSE {
+                            point: pt((30., y + 15.)),
+                            radiusX: 5.,
+                            radiusY: 5.,
+                        },
+                        &b,
+                        1.4,
+                        None,
+                    );
+                    rt.DrawLine(pt((34., y + 19.)), pt((39., y + 24.)), &b, 1.4, None);
+                } else {
+                    label(rt, &b, &fonts[1], icon, (24., y + 4.), (24., 26.));
+                }
+                paint(if op == Tool::Search { sub } else { fg });
+                label(rt, &b, &fonts[2], title, (49., y + 7.), (139., 20.));
+            };
+            row(Tool::Search, 60., "Найти карточку", "", false);
+            row(Tool::Project, 106., "Файл", "▤", false);
+            row(Tool::Canvas, 146., "Холст", "◇", false);
+            paint(sub);
+            label(
+                rt,
+                &b,
+                &fonts[0],
+                &format!("Карточки   ·   {}", m.nodes.len()),
+                (22., 188.),
+                (170., 20.),
+            );
+            let count = rows(size.1);
+            let start = editor.scroll.min(m.nodes.len().saturating_sub(count));
+            for (j, n) in m.nodes.iter().skip(start).take(count).enumerate() {
+                row(
+                    Tool::Node(j),
+                    214. + 36. * j as f32,
+                    &n.title,
+                    match n.r#type.as_str() {
+                        "screen" => "▢",
+                        "condition" => "◇",
+                        "question" => "?",
+                        "event" => "ϟ",
+                        _ => "▪",
+                    },
+                    editor.includes(j + start),
+                );
+            }
+        }
         if editor.minimap && !m.nodes.is_empty() {
             let mini = mini_camera(m, c, size);
             let origin = mini_origin(size);
             let bg = rounded_rect(origin, MINI, 14.);
-            b.SetColor(&color(ink(0x1d2037, 0xffffff), 0.96));
+            b.SetColor(&color(ink(0x21212a, 0xffffff), 0.96));
             rt.FillRoundedRectangle(&bg, &b);
             b.SetColor(&color(ink(0xb7a6ff, 0x5638df), 0.4));
             rt.DrawRoundedRectangle(&bg, &b, 1., None);
             let frame = rect(
-                mini.screen(c.world((0., 0.))),
-                (size.0 * mini.z / c.z, size.1 * mini.z / c.z),
+                mini.screen(c.world((rail(size.0), 0.))),
+                (
+                    (size.0 - rail(size.0)) * mini.z / c.z,
+                    size.1 * mini.z / c.z,
+                ),
             );
-            b.SetColor(&color(ink(0x94bfff, 0x4863cd), 0.14));
+            b.SetColor(&color(ink(0xa68aff, 0x4863cd), 0.14));
             rt.FillRectangle(&frame, &b);
             for (i, n) in m.nodes.iter().enumerate() {
                 b.SetColor(&color(
@@ -768,7 +867,7 @@ fn scene(
                     &b,
                 )
             }
-            b.SetColor(&color(ink(0x94bfff, 0x4863cd), 1.));
+            b.SetColor(&color(ink(0xa68aff, 0x4863cd), 1.));
             rt.DrawRectangle(&frame, &b, 1.3, None);
         }
         Ok(())
@@ -796,11 +895,11 @@ fn overlay(
         };
         let space = workspace(size, editor.inspector());
         let (ax, ay) = actions(space);
-        let fill = ink(0x23263e, 0xffffff);
+        let fill = ink(0x25252f, 0xffffff);
         let text = ink(0xf5f3ff, 0x20243d);
-        let edge = ink(0xa6a7df, 0x756cb0);
+        let edge = ink(0x656471, 0x756cb0);
         if m.nodes.is_empty() {
-            let (x, y) = (space.0 / 2., space.1 / 2.);
+            let (x, y) = (center_x(space.0), space.1 / 2.);
             b.SetColor(&color(text, 1.));
             label(
                 rt,
@@ -810,7 +909,7 @@ fn overlay(
                 (x - 168., y - 46.),
                 (360., 42.),
             );
-            b.SetColor(&color(ink(0xc3cae0, 0x424963), 1.));
+            b.SetColor(&color(ink(0xbcbcc8, 0x424963), 1.));
             label(
                 rt,
                 &b,
@@ -826,13 +925,13 @@ fn overlay(
                 editor.group.len() + usize::from(editor.selected.is_some()),
                 if editor.snap { "вкл" } else { "выкл" }
             );
-            let x = (space.0 - 236.) / 2.;
+            let x = center_x(space.0) - 118.;
             surface(&rounded_rect((x, 68.), (236., 32.), 16.), fill);
             b.SetColor(&color(text, 1.));
             label(rt, &b, &fonts[2], &msg, (x + 16., 74.), (212., 22.))
         }
         if editor.no_match || editor.edge.is_some() {
-            let (x, y) = (space.0 / 2. - 150., space.1 - 122.);
+            let (x, y) = (center_x(space.0) - 150., space.1 - 122.);
             surface(&rounded_rect((x, y), (300., 36.), 18.), fill);
             b.SetColor(&color(text, 1.));
             let (msg, pad) = if editor.no_match {
@@ -851,9 +950,21 @@ fn overlay(
         chip(ax, 174.);
         let mut x = ax;
         for (op, w, title) in ACTIONS {
+            if op == Tool::Export || editor.hover == Some(op) {
+                b.SetColor(&color(
+                    if op == Tool::Export {
+                        ink(0xaa90ff, 0x6243ce)
+                    } else {
+                        edge
+                    },
+                    if op == Tool::Export { 1. } else { 0.32 },
+                ));
+                rt.FillRoundedRectangle(&rounded_rect((x + 1., ay + 3.), (w - 4., 34.), 15.), &b);
+            }
             let enabled = op == Tool::Export || editor.available(op == Tool::Redo);
             b.SetColor(&color(text, if enabled { 1. } else { 0.35 }));
             if op == Tool::Export {
+                b.SetColor(&color(ink(0x181325, 0xffffff), 1.));
                 label(rt, &b, &fonts[3], title, (x + 12., ay + 9.), (w - 12., 25.))
             } else {
                 let sign = if op == Tool::Undo { 1. } else { -1. };
@@ -874,39 +985,29 @@ fn overlay(
             x += w
         }
         let width = project_width(space);
-        if width > 110. {
-            chip(16., width);
-            b.SetColor(&color(
-                if dirty {
-                    ink(0xffc17b, 0x9d5200)
-                } else {
-                    ink(0x89e2c4, 0x08745c)
-                },
-                1.,
-            ));
-            rt.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: pt((36., 36.)),
-                    radiusX: 4.,
-                    radiusY: 4.,
-                },
-                &b,
-            );
+        if rail(space.0) > 0. {
             b.SetColor(&color(text, 1.));
             label(
                 rt,
                 &b,
-                &fonts[3],
-                &format!("{}{}", if dirty { "* " } else { "" }, m.name),
-                (50., 25.),
-                (width - 68., 22.),
+                &fonts[1],
+                &format!("{}{}", if dirty { "•  " } else { "" }, m.name),
+                (232., 22.),
+                (ax - 244., 30.),
             );
-        }
-
-        if width > 110. {
-            let x = width - 5.;
-            rt.DrawLine(pt((x - 5., 34.)), pt((x, 39.)), &b, 1.6, None);
-            rt.DrawLine(pt((x, 39.)), pt((x + 5., 34.)), &b, 1.6, None);
+        } else {
+            chip(16., width);
+            chip(width + 24., 76.);
+            b.SetColor(&color(text, 1.));
+            label(
+                rt,
+                &b,
+                &fonts[2],
+                &format!("{}{}", if dirty { "• " } else { "" }, m.name),
+                (28., 26.),
+                (width - 20., 21.),
+            );
+            label(rt, &b, &fonts[2], "Холст", (width + 40., 26.), (58., 21.));
         }
         if let Some(index) = editor
             .first_selected()
@@ -916,7 +1017,7 @@ fn overlay(
             let left = size.0 - SIDE;
 
             let shape = rounded_rect((left + 4., 10.), (SIDE - 14., (size.1 - 20.).max(1.)), 20.);
-            surface(&shape, ink(0x191b30, 0xf6f7ff));
+            surface(&shape, ink(0x16161f, 0xf6f7ff));
             b.SetColor(&color(edge, 0.36));
             rt.DrawRoundedRectangle(&shape, &b, 1., None);
             b.SetColor(&color(ink(0xf5f3ff, 0x18182c), 1.));
@@ -933,8 +1034,8 @@ fn overlay(
                 (240., 26.),
             );
             let fg = ink(0xf5f3ff, 0x18182c);
-            let muted = ink(0xb9b5db, 0x555776);
-            let accent = ink(0xb4a6ff, 0x6045ba);
+            let muted = ink(0xb6b5c2, 0x555776);
+            let accent = ink(0xac95ff, 0x6045ba);
             let a = &n.appearance;
             let active = |i: usize| {
                 editor
@@ -962,9 +1063,25 @@ fn overlay(
             for i in (if editor.styling { 0 } else { 14 })..=14 {
                 let ((x, y), sz) = style_rect(size, i);
                 let tile = rounded_rect((x, y), sz, 9.);
-                b.SetColor(&color(ink(0x292d48, 0xe7eaf6), 1.));
+                b.SetColor(&color(ink(0x272731, 0xe7eaf6), 1.));
                 rt.FillRoundedRectangle(&tile, &b);
-                if active(i) {
+                if i == 10 || i == 11 {
+                    let on = active(i);
+                    b.SetColor(&color(
+                        if on { accent } else { ink(0x474752, 0xcac9d3) },
+                        1.,
+                    ));
+                    rt.FillRoundedRectangle(&rounded_rect((x + 196., y + 9.), (42., 20.), 10.), &b);
+                    b.SetColor(&color(if on { ink(0x171421, 0xffffff) } else { fg }, 1.));
+                    rt.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: pt((x + if on { 228. } else { 206. }, y + 19.)),
+                            radiusX: 7.,
+                            radiusY: 7.,
+                        },
+                        &b,
+                    );
+                } else if active(i) {
                     b.SetColor(&color(accent, 1.));
                     rt.DrawRoundedRectangle(&tile, &b, 2., None);
                 }
@@ -988,7 +1105,7 @@ fn overlay(
                     8 => "✓",
                     9 => "◆",
                     10 => "Компактный размер",
-                    11 if a.folded => "Развернуть содержимое",
+                    11 if a.folded => "Развернуть",
                     11 => "Свернуть содержимое",
                     12 => {
                         if a.group.is_empty() {
@@ -1026,9 +1143,9 @@ fn overlay(
             }
             for (i, (_, name)) in FIELDS.iter().enumerate() {
                 let ((x, y), sz) = field_rect(size, i);
-                b.SetColor(&color(ink(0xb9b5db, 0x555776), 1.));
+                b.SetColor(&color(ink(0xb6b5c2, 0x555776), 1.));
                 label(rt, &b, &fonts[0], name, (x, y - 19.), (sz.0, 18.));
-                b.SetColor(&color(ink(0x292d48, 0xe7eaf6), 1.));
+                b.SetColor(&color(ink(0x272731, 0xe7eaf6), 1.));
                 rt.FillRoundedRectangle(&rounded_rect((x, y), sz, 7.), &b);
                 let v = n.field(i);
                 b.SetColor(&color(

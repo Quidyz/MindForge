@@ -5,8 +5,17 @@ pub type P = (f32, f32);
 pub const W: f32 = 264.;
 pub const H: f32 = 150.;
 pub const PANEL: P = (406., 52.);
+pub fn rail(w: f32) -> f32 {
+    if w >= 650. { 208. } else { 0. }
+}
+pub fn center_x(w: f32) -> f32 {
+    (w + rail(w)) / 2.
+}
+pub fn rows(h: f32) -> usize {
+    ((h - 342.) / 36.).max(1.) as usize
+}
 pub fn panel((w, h): P) -> P {
-    ((w - PANEL.0) / 2., h - 72.)
+    (center_x(w) - PANEL.0 / 2., h - 72.)
 }
 impl Node {
     pub fn height(&self) -> f32 {
@@ -110,14 +119,14 @@ impl Camera {
     }
     pub fn zoom(&mut self, p: P, f: f32) {
         let q = self.world(p);
-        self.z = (self.z * f).clamp(0.2, 3.);
+        self.z = (self.z * f).clamp(0.2, 1.15);
         self.offset = (p.0 - q.0 * self.z, p.1 - q.1 * self.z)
     }
     pub fn fit(m: &Map, (w, h): P) -> Self {
         if m.nodes.is_empty() {
             return Self {
                 z: 1.,
-                offset: (w / 2., h / 2.),
+                offset: (center_x(w), h / 2.),
             };
         }
         let (mut l, mut t, mut r, mut b) = (
@@ -132,12 +141,15 @@ impl Camera {
             r = r.max(n.x + W);
             b = b.max(n.y + n.height())
         }
-        let z = ((w - 112.) / (r - l))
+        let z = ((w - rail(w) - 96.) / (r - l))
             .min((h - 204.) / (b - t))
-            .clamp(0.2, 3.);
+            .clamp(0.2, 1.15);
         Self {
             z,
-            offset: ((w - (l + r) * z) / 2., (h - 12. - (t + b) * z) / 2.),
+            offset: (
+                (w + rail(w) - (l + r) * z) / 2.,
+                (h - 12. - (t + b) * z) / 2.,
+            ),
         }
     }
 }
@@ -153,10 +165,13 @@ pub enum Hit {
 }
 pub const MINI: P = (164., 104.);
 pub fn mini_origin(size: P) -> P {
-    (16., size.1 - if size.0 < 790. { 192. } else { 124. })
+    (
+        if rail(size.0) > 0. { 22. } else { 16. },
+        size.1 - if rail(size.0) == 0. { 192. } else { 124. },
+    )
 }
 pub fn mini_camera(m: &Map, c: &Camera, size: P) -> Camera {
-    let (mut l, mut t) = c.world((0., 0.));
+    let (mut l, mut t) = c.world((rail(size.0), 0.));
     let (mut r, mut b) = c.world(size);
     for n in &m.nodes {
         l = l.min(n.x);
@@ -255,7 +270,7 @@ fn edge_tolerance_in_dips() {
     for z in [0.2, 1., 3.] {
         let c = Camera {
             z,
-            offset: (100., 100.),
+            offset: (320., 100.),
         };
         let (x, y) = c.screen((327., 120.));
         assert_eq!(hit(&m, &c, (1500., 900.), (x, y + 3.)), Hit::Edge(0));
@@ -291,6 +306,8 @@ fn priority() {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tool {
+    Canvas,
+    Node(usize),
     Project,
     Add,
     Search,
@@ -321,11 +338,29 @@ pub fn actions(size: P) -> P {
     (size.0 - 190., 16.)
 }
 pub fn project_width(size: P) -> f32 {
-    (actions(size).0 - 44.).min(232.)
+    (actions(size).0 - 122.).min(232.)
 }
 pub fn tool(size: P, p: P) -> Option<Tool> {
+    if p.0 < rail(size.0) {
+        if !(12. ..196.).contains(&p.0) {
+            return None;
+        }
+        return match p.1 {
+            60. ..=96. => Some(Tool::Search),
+            106. ..=142. => Some(Tool::Project),
+            146. ..=182. => Some(Tool::Canvas),
+            y if y >= 214. && y < 214. + rows(size.1) as f32 * 36. => {
+                Some(Tool::Node(((y - 214.) / 36.) as usize))
+            }
+            _ => None,
+        };
+    }
     let width = project_width(size);
-    if width > 110. && rounded(p, (16., 16.), (width, 40.), 20.) {
+    if width > 110. && rail(size.0) == 0. && rounded(p, (width + 24., 16.), (76., 40.), 12.) {
+        return Some(Tool::Canvas);
+    }
+
+    if rail(size.0) == 0. && width > 110. && rounded(p, (16., 16.), (width, 40.), 20.) {
         return Some(Tool::Project);
     }
     for (origin, bounds, items) in [
@@ -426,4 +461,17 @@ fn frame_tracks_folded_nodes() {
     assert_eq!(group_bounds(&m)["A"].1.1, 79.);
     m.nodes[1].y = 200.;
     assert_eq!(group_bounds(&m)["A"].1.1, 274.);
+}
+
+#[test]
+fn responsive_navigation() {
+    assert_eq!(tool((1104., 720.), (48., 120.)), Some(Tool::Project));
+    assert_eq!(tool((816., 720.), (48., 230.)), Some(Tool::Node(0)));
+    assert_eq!(tool((442., 470.), (36., 35.)), Some(Tool::Project));
+    assert_eq!(tool((442., 470.), (182., 35.)), Some(Tool::Canvas));
+    for w in [442., 650., 816., 1104.] {
+        let c = Camera::fit(&demo(), (w, 600.));
+        assert!(c.screen((0., 0.)).0 >= rail(w));
+        assert!(panel((w, 600.)).0 >= rail(w));
+    }
 }

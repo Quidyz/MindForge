@@ -14,6 +14,8 @@ struct Snapshot {
 }
 pub struct Editor {
     pub styling: bool,
+    pub scroll: usize,
+    pub hover: Option<Tool>,
     pub group: BTreeSet<usize>,
     pub marquee: Option<(P, P)>,
     pub minimap: bool,
@@ -53,6 +55,8 @@ impl Editor {
     pub fn new(map: Map) -> Self {
         Self {
             styling: false,
+            scroll: 0,
+            hover: None,
             map,
             group: BTreeSet::new(),
             marquee: None,
