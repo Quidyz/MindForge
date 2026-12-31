@@ -278,10 +278,18 @@ pub fn run() -> Result<()> {
             None,
         )?;
         let (size, dpi) = metrics(hwnd)?;
-        let map = demo();
-        let c = Camera::fit(&map, size);
+        let stress = std::env::args().any(|a| a == "--stress");
+        let sample = std::env::args().any(|a| a == "--sample");
+        let mut editor = if stress || sample {
+            crate::showcase::calculator(stress)
+        } else {
+            Editor::new(demo())
+        };
+        if sample && !stress {
+            editor.selected = Some(2);
+        }
+        let c = Camera::fit(&editor.map, workspace(size, editor.selected));
         let mut renderer = Renderer::new(hwnd)?;
-        let editor = Editor::new(map);
         renderer.draw(&editor, &c, size, dpi)?;
         STATE.replace(Some(State {
             editor,

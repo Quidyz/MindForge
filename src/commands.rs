@@ -15,6 +15,10 @@ pub struct Editor {
     serial: usize,
 }
 impl Editor {
+    pub fn clear_history(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+    }
     pub fn new(map: Map) -> Self {
         Self {
             map,
