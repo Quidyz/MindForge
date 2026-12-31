@@ -207,6 +207,8 @@ fn internal_only() {
 }
 
 pub enum StyleChange {
+    SetTint(Tint),
+    SetIcon(Icon),
     Color,
     Symbol,
     Compact,
@@ -244,6 +246,8 @@ impl Editor {
         for j in self.group.iter().copied().chain(self.selected) {
             let a = &mut self.map.nodes[j].appearance;
             match &change {
+                StyleChange::SetTint(t) => a.tint = *t,
+                StyleChange::SetIcon(i) => a.icon = *i,
                 StyleChange::Color => {
                     a.tint = match base.tint {
                         Tint::Auto => Tint::Mint,

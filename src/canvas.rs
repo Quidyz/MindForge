@@ -378,3 +378,52 @@ fn motion_stops_at_target() {
     assert_eq!(c.transition(t, 0.).offset, c.offset);
     assert_eq!(c.transition(t, 1.1).offset, t.offset);
 }
+
+pub const TINTS: [Tint; 5] = [Tint::Auto, Tint::Mint, Tint::Gold, Tint::Rose, Tint::Blue];
+pub const ICONS: [Icon; 5] = [
+    Icon::None,
+    Icon::Star,
+    Icon::Flag,
+    Icon::Check,
+    Icon::Diamond,
+];
+pub fn style_rect(size: P, i: usize) -> (P, P) {
+    let x = size.0 - SIDE + 18.;
+    match i {
+        0..=9 => (
+            (x + 51. * (i % 5) as f32, 82. + 80. * (i / 5) as f32),
+            (44., 38.),
+        ),
+        10..=13 => ((x, 218. + 46. * (i - 10) as f32), (248., 38.)),
+        _ => ((x + 114., 17.), (134., 30.)),
+    }
+}
+pub fn group_bounds(m: &Map) -> std::collections::BTreeMap<&str, (P, P)> {
+    let mut groups = std::collections::BTreeMap::new();
+    for n in &m.nodes {
+        let name = n.appearance.group.as_str();
+        if name.is_empty() {
+            continue;
+        }
+        let (a, b) = groups
+            .entry(name)
+            .or_insert(((n.x, n.y), (n.x + W, n.y + n.height())));
+        a.0 = a.0.min(n.x);
+        a.1 = a.1.min(n.y);
+        b.0 = b.0.max(n.x + W);
+        b.1 = b.1.max(n.y + n.height());
+    }
+    groups
+}
+#[test]
+fn frame_tracks_folded_nodes() {
+    let mut m = demo();
+    for n in &mut m.nodes {
+        n.appearance.group = "A".into();
+        n.appearance.folded = true;
+        n.y = 5.;
+    }
+    assert_eq!(group_bounds(&m)["A"].1.1, 79.);
+    m.nodes[1].y = 200.;
+    assert_eq!(group_bounds(&m)["A"].1.1, 274.);
+}

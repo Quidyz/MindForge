@@ -213,7 +213,7 @@ impl Renderer {
         unsafe {
             let light = self.light;
             let ink = |dark, pale| if light { pale } else { dark };
-            let (x, y) = panel(workspace(size, editor.selected));
+            let (x, y) = panel(workspace(size, editor.inspector()));
             if self.last != Some((size, d)) {
                 self.scratch = None;
                 self.bg.paint(size, d, |dc| {
@@ -475,6 +475,23 @@ fn scene(
         });
         let factory = rt.GetFactory()?;
         let view = Viewport::new(c, size);
+        for (name, ((x, y), (r, d))) in group_bounds(m) {
+            let frame = rounded_rect((x - 12., y - 39.), (r - x + 24., d - y + 51.), 24.);
+            let v = ink(0xa997ff, 0x5634ba);
+            b.SetColor(&color(v, 0.065));
+            rt.FillRoundedRectangle(&frame, &b);
+            b.SetColor(&color(v, 0.52));
+            rt.DrawRoundedRectangle(&frame, &b, 1.5, None);
+            b.SetColor(&color(v, 1.));
+            label(
+                rt,
+                &b,
+                &fonts[2],
+                name,
+                (x + 6., y - 32.),
+                (r - x - 12., 24.),
+            );
+        }
         let router = Router::new(m);
         let curve = |a: P, z: P, preview: bool, selected: bool| -> Result<()> {
             if !preview && !view.spans_x(a, z) {
@@ -709,7 +726,7 @@ fn scene(
             }
         }
         rt.SetTransform(&transform);
-        let size = workspace(size, editor.selected);
+        let size = workspace(size, editor.inspector());
         if let Some((a, z)) = editor.marquee {
             let r = rect(
                 (a.0.min(z.0), a.1.min(z.1)),
@@ -777,7 +794,7 @@ fn overlay(
             b.SetColor(&color(tint, if backdrop.is_some() { 0.89 } else { 1. }));
             rt.FillRoundedRectangle(shape, &b)
         };
-        let space = workspace(size, editor.selected);
+        let space = workspace(size, editor.inspector());
         let (ax, ay) = actions(space);
         let fill = ink(0x23263e, 0xffffff);
         let text = ink(0xf5f3ff, 0x20243d);
@@ -891,7 +908,10 @@ fn overlay(
             rt.DrawLine(pt((x - 5., 34.)), pt((x, 39.)), &b, 1.6, None);
             rt.DrawLine(pt((x, 39.)), pt((x + 5., 34.)), &b, 1.6, None);
         }
-        if let Some(index) = editor.selected {
+        if let Some(index) = editor
+            .first_selected()
+            .filter(|_| editor.selected.is_some() || editor.styling)
+        {
             let n = &m.nodes[index];
             let left = size.0 - SIDE;
 
@@ -904,10 +924,105 @@ fn overlay(
                 rt,
                 &b,
                 &fonts[1],
-                "Свойства",
+                if editor.styling {
+                    "Стиль"
+                } else {
+                    "Свойства"
+                },
                 (left + 18., 20.),
                 (240., 26.),
             );
+            let fg = ink(0xf5f3ff, 0x18182c);
+            let muted = ink(0xb9b5db, 0x555776);
+            let accent = ink(0xb4a6ff, 0x6045ba);
+            let a = &n.appearance;
+            let active = |i: usize| {
+                editor
+                    .group
+                    .iter()
+                    .copied()
+                    .chain(editor.selected)
+                    .all(|j| {
+                        let a = &m.nodes[j].appearance;
+                        match i {
+                            0..=4 => a.tint == TINTS[i],
+                            5..=9 => a.icon == ICONS[i - 5],
+                            10 => a.compact,
+                            11 => a.folded,
+                            _ => false,
+                        }
+                    })
+            };
+            if editor.styling {
+                for (title, y) in [("Цвет акцента", 56.), ("Значок", 136.)] {
+                    b.SetColor(&color(muted, 1.));
+                    label(rt, &b, &fonts[2], title, (left + 18., y), (244., 24.));
+                }
+            }
+            for i in (if editor.styling { 0 } else { 14 })..=14 {
+                let ((x, y), sz) = style_rect(size, i);
+                let tile = rounded_rect((x, y), sz, 9.);
+                b.SetColor(&color(ink(0x292d48, 0xe7eaf6), 1.));
+                rt.FillRoundedRectangle(&tile, &b);
+                if active(i) {
+                    b.SetColor(&color(accent, 1.));
+                    rt.DrawRoundedRectangle(&tile, &b, 2., None);
+                }
+                if (1..=4).contains(&i) {
+                    b.SetColor(&color([0, 0x49cda2, 0xf5b54d, 0xef79a6, 0x5caef5][i], 1.));
+                    rt.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: pt((x + 22., y + 19.)),
+                            radiusX: 11.,
+                            radiusY: 11.,
+                        },
+                        &b,
+                    );
+                    continue;
+                }
+                let title = match i {
+                    0 => "A",
+                    5 => "—",
+                    6 => "★",
+                    7 => "⚑",
+                    8 => "✓",
+                    9 => "◆",
+                    10 => "Компактный размер",
+                    11 => "Свернуть содержимое",
+                    12 => {
+                        if a.group.is_empty() {
+                            "Назвать группу…"
+                        } else {
+                            &a.group
+                        }
+                    }
+                    13 => "Сбросить оформление",
+                    _ => {
+                        if !editor.styling {
+                            "Оформление"
+                        } else if editor.selected.is_some() {
+                            "К свойствам"
+                        } else {
+                            "Закрыть"
+                        }
+                    }
+                };
+                b.SetColor(&color(if i == 14 { accent } else { fg }, 1.));
+                label(
+                    rt,
+                    &b,
+                    &fonts[if i < 10 { 1 } else { 2 }],
+                    title,
+                    (
+                        x + if i < 10 { 14. } else { 10. },
+                        y + if i == 14 { 4. } else { 7. },
+                    ),
+                    (sz.0 - 16., 25.),
+                );
+            }
+            if editor.styling {
+                return Ok(());
+            }
             for (i, (_, name)) in FIELDS.iter().enumerate() {
                 let ((x, y), sz) = field_rect(size, i);
                 b.SetColor(&color(ink(0xb9b5db, 0x555776), 1.));

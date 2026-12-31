@@ -13,6 +13,7 @@ struct Snapshot {
     selected: Option<usize>,
 }
 pub struct Editor {
+    pub styling: bool,
     pub group: BTreeSet<usize>,
     pub marquee: Option<(P, P)>,
     pub minimap: bool,
@@ -29,6 +30,14 @@ pub struct Editor {
     pub revision: u64,
 }
 impl Editor {
+    pub fn inspector(&self) -> Option<usize> {
+        if self.styling {
+            self.first_selected()
+        } else {
+            self.selected
+        }
+    }
+
     pub fn available(&self, redo: bool) -> bool {
         if redo {
             !self.redo.is_empty()
@@ -43,6 +52,7 @@ impl Editor {
     }
     pub fn new(map: Map) -> Self {
         Self {
+            styling: false,
             map,
             group: BTreeSet::new(),
             marquee: None,

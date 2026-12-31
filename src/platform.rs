@@ -123,7 +123,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                                 },
                             );
                         }
-                        for id in 210..=216 {
+                        for id in 210..=217 {
                             let enabled = s.editor.first_selected().is_some_and(|i| {
                                 id != 215 || !s.editor.map.nodes[i].appearance.group.is_empty()
                             });
@@ -211,7 +211,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 if ClientToScreen(hwnd, &mut o).as_bool() {
                     update(|s| {
                         let p = pointer(l, 1.);
-                        if (p.0 - o.x as f32) / s.dpi >= workspace(s.size, s.editor.selected).0 {
+                        if (p.0 - o.x as f32) / s.dpi >= workspace(s.size, s.editor.inspector()).0 {
                             return false;
                         }
                         s.c.zoom(
@@ -239,8 +239,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                         return false;
                     } else if (ctrl && [VK_A, VK_C, VK_V, VK_D].contains(&VIRTUAL_KEY(key)))
                         || (!ctrl
-                            && [VK_G, VK_M, VK_L, VK_H, VK_F8, VK_F5, VK_F4, VK_F6, VK_F7]
-                                .contains(&VIRTUAL_KEY(key)))
+                            && [
+                                VK_G, VK_M, VK_L, VK_H, VK_P, VK_F8, VK_F5, VK_F4, VK_F6, VK_F7,
+                            ]
+                            .contains(&VIRTUAL_KEY(key)))
                     {
                         s.canvas_command(VIRTUAL_KEY(key))
                     } else if key == VK_DELETE.0 {
@@ -313,12 +315,50 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                         return LRESULT(0);
                     }
                 }
+                let mut handled = false;
+                let mut group_name = false;
+                update(|s| {
+                    let p = pointer(l, s.dpi);
+                    let e = &mut s.editor;
+                    if s.drag.is_some()
+                        || e.first_selected().is_none()
+                        || (!e.styling && e.selected.is_none())
+                        || p.0 < s.size.0 - SIDE
+                    {
+                        return false;
+                    }
+                    handled = e.styling;
+                    for i in (if e.styling { 0 } else { 14 })..=14 {
+                        let ((x, y), (w, h)) = style_rect(s.size, i);
+                        if p.0 < x || p.0 > x + w || p.1 < y || p.1 > y + h {
+                            continue;
+                        }
+                        handled = true;
+                        match i {
+                            0..=4 => e.style(StyleChange::SetTint(TINTS[i])),
+                            5..=9 => e.style(StyleChange::SetIcon(ICONS[i - 5])),
+                            10 => e.style(StyleChange::Compact),
+                            11 => e.style(StyleChange::Fold),
+                            12 => group_name = true,
+                            13 => e.style(StyleChange::Reset),
+                            _ => e.styling = !e.styling,
+                        }
+                        return true;
+                    }
+                    false
+                });
+                if group_name {
+                    open_field(hwnd, GROUP_NAME)
+                }
+                if handled {
+                    return LRESULT(0);
+                }
                 let button = STATE.with_borrow(|slot| {
                     let s = slot.as_ref()?;
                     if s.drag.is_some() {
                         return None;
                     }
-                    tool(workspace(s.size, s.editor.selected), pointer(l, s.dpi))
+                    tool(workspace(s.size, s.editor.inspector()), pointer(l, s.dpi))
                 });
                 if let Some(button) = button {
                     action(hwnd, button, l);
@@ -360,7 +400,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                             return true;
                         }
                         Hit::Panel => {
-                            s.c = Camera::fit(&s.editor.map, workspace(s.size, s.editor.selected));
+                            s.c =
+                                Camera::fit(&s.editor.map, workspace(s.size, s.editor.inspector()));
                             return true;
                         }
                         Hit::Port(_, "in") => return false,
@@ -383,7 +424,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                         }
                         Hit::Background => s.editor.select(Default::default()),
                         Hit::Mini => {
-                            let size = workspace(s.size, s.editor.selected);
+                            let size = workspace(s.size, s.editor.inspector());
                             let q = mini_camera(&s.editor.map, &s.c, size).world(p);
                             s.c.offset = (size.0 / 2. - q.0 * s.c.z, size.1 / 2. - q.1 * s.c.z);
                             return true;
@@ -524,7 +565,7 @@ pub fn run() -> Result<()> {
         if sample && !stress {
             editor.selected = Some(2);
         }
-        let c = Camera::fit(&editor.map, workspace(size, editor.selected));
+        let c = Camera::fit(&editor.map, workspace(size, editor.inspector()));
         let mut renderer = Renderer::new(hwnd)?;
         if let Some(path) = std::env::args_os().skip(1).find_map(|s| {
             s.to_str()?
@@ -644,7 +685,8 @@ fn choose(hwnd: HWND, l: LPARAM, source: Option<(usize, &str)>, p: P) {
                             || y > s.size.1 - 80.
                             || s.c.screen((n.x, n.y)).1 < 0.
                         {
-                            s.c = Camera::fit(&s.editor.map, workspace(s.size, s.editor.selected));
+                            s.c =
+                                Camera::fit(&s.editor.map, workspace(s.size, s.editor.inspector()));
                         }
                     }
                     true
@@ -657,8 +699,8 @@ fn choose(hwnd: HWND, l: LPARAM, source: Option<(usize, &str)>, p: P) {
 
 impl State {
     fn hit(&self, p: P) -> Hit {
-        let size = workspace(self.size, self.editor.selected);
-        if p.0 >= size.0 && self.editor.selected.is_some() {
+        let size = workspace(self.size, self.editor.inspector());
+        if p.0 >= size.0 && self.editor.inspector().is_some() {
             return Hit::Panel;
         }
         let (x, y) = mini_origin(size);
@@ -700,6 +742,12 @@ fn close_field(hwnd: HWND, apply: bool) {
     }
 }
 fn open_field(hwnd: HWND, i: usize) {
+    if i < FIELDS.len() {
+        update(|s| {
+            s.editor.styling = false;
+            true
+        });
+    }
     unsafe {
         let Some((value, ((x, y), (w, h)), d)) = STATE.with_borrow(|s| {
             let s = s.as_ref()?;
@@ -707,7 +755,7 @@ fn open_field(hwnd: HWND, i: usize) {
                 return None;
             }
             if i == SEARCH || i == GROUP_NAME {
-                let (x, y) = panel(workspace(s.size, s.editor.selected));
+                let (x, y) = panel(workspace(s.size, s.editor.inspector()));
                 return Some((
                     HSTRING::from(if i == GROUP_NAME {
                         &s.editor.map.nodes[s.editor.first_selected()?]
@@ -752,7 +800,7 @@ fn open_field(hwnd: HWND, i: usize) {
     }
 }
 
-const EDIT_COMMANDS: [(VIRTUAL_KEY, &str); 16] = [
+const EDIT_COMMANDS: [(VIRTUAL_KEY, &str); 17] = [
     (VK_A, "Выделить всё\tCtrl+A"),
     (VK_C, "Копировать\tCtrl+C"),
     (VK_V, "Вставить\tCtrl+V"),
@@ -769,6 +817,7 @@ const EDIT_COMMANDS: [(VIRTUAL_KEY, &str); 16] = [
     (VK_F9, "Название группы…"),
     (VK_F10, "Выделить одноимённую группу"),
     (VK_F11, "Сбросить оформление"),
+    (VK_P, "Панель оформления\tP"),
 ];
 const GROUP_NAME: usize = usize::MAX - 1;
 const SEARCH: usize = usize::MAX;
@@ -785,7 +834,7 @@ impl State {
             }
             VK_V => {
                 if let Some(clip) = &self.clipboard {
-                    let (w, h) = workspace(self.size, self.editor.selected);
+                    let (w, h) = workspace(self.size, self.editor.inspector());
                     self.editor
                         .paste(clip, Some(self.c.world((w / 2., h / 2.))));
                     if let Some(i) = self.editor.selected {
@@ -796,6 +845,9 @@ impl State {
                 }
             }
             VK_D => self.duplicate(),
+            VK_P if self.editor.first_selected().is_some() => {
+                self.editor.styling = !self.editor.styling
+            }
             VK_F5 => self.editor.style(StyleChange::Color),
             VK_F4 => self.editor.style(StyleChange::Symbol),
             VK_F6 => self.editor.style(StyleChange::Compact),
@@ -811,7 +863,10 @@ impl State {
                     VK_F8 => Layout::Column,
                     _ => Layout::Graph,
                 });
-                self.c = Camera::fit(&self.editor.map, workspace(self.size, self.editor.selected))
+                self.c = Camera::fit(
+                    &self.editor.map,
+                    workspace(self.size, self.editor.inspector()),
+                )
             }
             VK_G => self.editor.snap = !self.editor.snap,
             VK_M => self.editor.minimap = !self.editor.minimap,
@@ -832,7 +887,7 @@ impl State {
         self.editor.no_match = false;
         self.editor.select([i].into());
         let n = &self.editor.map.nodes[i];
-        let (w, h) = workspace(self.size, self.editor.selected);
+        let (w, h) = workspace(self.size, self.editor.inspector());
         self.c.z = self
             .c
             .z
@@ -961,13 +1016,13 @@ fn action(hwnd: HWND, button: Tool, l: LPARAM) {
         Tool::Add => {
             let p = STATE.with_borrow(|s| {
                 let s = s.as_ref().unwrap();
-                let (w, h) = workspace(s.size, s.editor.selected);
+                let (w, h) = workspace(s.size, s.editor.inspector());
                 s.c.world((w / 2. - W * s.c.z / 2., h / 2.))
             });
             choose(hwnd, l, None, p)
         }
         _ => update(|s| {
-            let size = workspace(s.size, s.editor.selected);
+            let size = workspace(s.size, s.editor.inspector());
             let center = (size.0 / 2., size.1 / 2.);
             match button {
                 Tool::Theme => s.renderer.theme(),
