@@ -540,7 +540,8 @@ pub fn run() -> Result<()> {
             return Err(Error::from_win32());
         }
         let hwnd = CreateWindowExW(
-            WS_EX_NOREDIRECTIONBITMAP,
+            // The native menu and child EDIT controls need a redirected GDI surface.
+            WINDOW_EX_STYLE::default(),
             class.lpszClassName,
             w!("MindForge"),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
@@ -764,7 +765,11 @@ fn open_field(hwnd: HWND, i: usize) {
                     } else {
                         &s.query
                     }),
-                    ((x + 14., y + 8.), (PANEL.0 - 28., 36.)),
+                    if i == GROUP_NAME && s.editor.styling {
+                        style_rect(s.size, 12)
+                    } else {
+                        ((x + 14., y + 8.), (PANEL.0 - 28., 36.))
+                    },
                     s.dpi,
                 ));
             }
@@ -780,7 +785,13 @@ fn open_field(hwnd: HWND, i: usize) {
             WS_EX_CLIENTEDGE,
             w!("EDIT"),
             &value,
-            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+            WS_CHILD
+                | WS_VISIBLE
+                | WINDOW_STYLE(if i == 1 {
+                    (ES_MULTILINE | ES_AUTOVSCROLL) as u32
+                } else {
+                    ES_AUTOHSCROLL as u32
+                }),
             (x * d) as i32,
             (y * d) as i32,
             (w * d) as i32,
@@ -810,7 +821,7 @@ const EDIT_COMMANDS: [(VIRTUAL_KEY, &str); 17] = [
     (VK_L, "Авторасстановка всей карты\tL"),
     (VK_H, "Выстроить выделенные в ряд\tH"),
     (VK_F8, "Выстроить выделенные в столбец\tF8"),
-    (VK_F5, "Следующий цвет\tF3"),
+    (VK_F5, "Следующий цвет\tF5"),
     (VK_F4, "Следующий значок\tF4"),
     (VK_F6, "Компактный размер\tF6"),
     (VK_F7, "Свернуть / развернуть\tF7"),
