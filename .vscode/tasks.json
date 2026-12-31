@@ -1,0 +1,34 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "cargo build",
+      "type": "process",
+      "command": "cargo",
+      "args": [
+        "build"
+      ],
+      "problemMatcher": "$rustc",
+      "group": "build"
+    },
+    {
+      "label": "cargo run",
+      "type": "process",
+      "command": "cargo",
+      "args": [
+        "run"
+      ],
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "cargo test",
+      "type": "process",
+      "command": "cargo",
+      "args": [
+        "test"
+      ],
+      "problemMatcher": "$rustc",
+      "group": "test"
+    }
+  ]
+}

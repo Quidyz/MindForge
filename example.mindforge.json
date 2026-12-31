@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "Gift Calculator",
+  "nodes": [
+    {"id":"main","type":"screen","title":"Главная","description":"Ввод стоимости подарка и промокода.","x":0,"y":0,"properties":{}},
+    {"id":"calculate","type":"element","title":"Рассчитать","description":"Кнопка под полем стоимости.","x":390,"y":90,"properties":{"control":"button"}}
+  ],
+  "edges": [
+    {"id":"e1","type":"contains","from":{"node":"main","port":"out"},"to":{"node":"calculate","port":"in"}}
+  ]
+}
